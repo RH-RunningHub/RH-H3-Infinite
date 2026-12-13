@@ -1,0 +1,17 @@
+# Widescreen Landscape (16:9, 1152x640, 737k px) Real-Time Profile (RTF ~0.83)
+# Tip: override --width 1344 --height 768 for true 768p widescreen (sparse auto-enables!)
+engine:
+  profile: "768p_16x9_rt"
+  width: 1152
+  height: 640
+  target_text_tokens: 1536
+  latent_frames: 37
+  idle_latent_frames: 37
+  lead_s: 0.65
+  idle_abort: true
+
+sparse_attn:
+  mode: "auto"
+  dense_layers: [0, 49]
+  win_frames: 4
+  halo_frames: 4

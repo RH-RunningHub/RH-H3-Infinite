@@ -1,0 +1,28 @@
+# SenseNova-Realita SM120 — 8-GPU Real-Time Live Configuration (TP4xCP2 + Switch-Aware 8-GPU VAE)
+# Verified on 8x RTX 5090 (sm_120): 768x1344 32.8-35.0 fps (RTF 0.687-0.731), TTFF_warm 577-608 ms.
+
+engine:
+  backend: "realita"
+  gpus: 8
+  topology: "tp4_cp2"
+  tp_size: 4
+  cp_size: 2
+  mode: "ref2va"              # "ref2va" | "refa2v" | "refa2va"
+  width: 768
+  height: 1344
+  fps: 24
+  host: "chloe_neon_en_female"
+  pace_realtime: true
+  seed: 88000
+
+realita:
+  schedule: "b4_4fwd"
+  attention_mode: "deco_compact"  # "deco_compact" | "deco_dense" | "deco_sparse"
+  vae_parallel_mode: "switch_aware_8gpu"
+  vae_recompile_limit: 64
+  max_ref_images: 9
+  nvfp4_quantized: true
+
+encoder:
+  video_codec: "h264_nvenc"
+  gpu_index: 2

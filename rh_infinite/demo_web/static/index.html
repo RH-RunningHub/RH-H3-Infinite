@@ -1,0 +1,444 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>RH-H3 Infinite — Dual-Engine Studio</title>
+  <link rel="stylesheet" href="/static/studio.css" />
+  <script src="/static/vendor/hls.min.js"></script>
+</head>
+<body class="layout-portrait">
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <strong id="demoTitle">RH-H3 Infinite Studio</strong>
+
+      <!-- Top-Bar Dual-Engine Switcher: RH-H3 Infinite <-> SenseNova-Realita -->
+      <div class="engine-switch" role="group" aria-label="Engine Switcher">
+        <button class="eng-btn active" id="engineH3Btn" data-engine="h3">⚡ RH-H3 Infinite</button>
+        <button class="eng-btn" id="engineRealitaBtn" data-engine="realita">✨ SenseNova-Realita</button>
+      </div>
+
+      <!-- Active Hardware Topology Badge (8-GPU / 4-GPU / 1-GPU) -->
+      <span class="meta-chip topo-badge" id="topologyBadge">8-GPU</span>
+
+      <!-- Workspace Mode Switcher: Live Studio <-> Cinema / Single-GPU Output -->
+      <div class="studio-mode-switch" role="tablist" aria-label="Studio Mode">
+        <button class="smode-btn active" id="modeSwitchLiveBtn" data-ci18n="mode_live">📡 Live Studio</button>
+        <button class="smode-btn" id="modeSwitchCinemaBtn" data-ci18n="mode_cinema">🎬 Cinema / Single-GPU Output</button>
+      </div>
+
+      <span class="meta-chip" id="msStatusBadge">⚪ Server</span>
+      <span class="meta-chip" id="resBadge">768×1344</span>
+      <span class="meta-chip accent" id="sparseBadge" style="display:none;">SPARSE</span>
+      <span class="meta-chip" id="sceneTagBadge">-</span>
+    </div>
+    <div class="topbar-actions">
+      <div class="lang-switch" role="group" aria-label="UI Language">
+        <button class="lang-btn" id="uiLangZhBtn" data-ui-lang="zh">中文</button>
+        <button class="lang-btn" id="uiLangEnBtn" data-ui-lang="en">EN</button>
+      </div>
+      <span class="meta-chip" id="viewerCountBadge">0 viewers</span>
+      <span class="meta-chip" id="bitrateBadge">0 kbps</span>
+      <button class="icon-btn" id="topTheaterBtn" title="Theater mode (T)" data-i18n="theater_btn">⛶ Theater</button>
+      <button class="icon-btn primary" id="topFullscreenBtn" title="Fullscreen (F)" data-i18n="fullscreen_btn">⤢ Fullscreen</button>
+    </div>
+  </header>
+
+  <!-- LIVE STUDIO WORKSPACE (H3 Live 8/4/1 GPU & SenseNova-Realita Live 8/4 GPU) -->
+  <main class="studio-shell">
+    <!-- Left / Primary Stage Column -->
+    <section class="player-col">
+      <div class="video-stage" id="stageWrap" tabindex="0">
+        <video id="vid" autoplay muted playsinline></video>
+
+        <!-- Top-Left Live Indicator -->
+        <div class="stage-overlay-top">
+          <div class="live-badge">
+            <span class="pulse-dot"></span>
+            <span id="stateBadge">Connecting...</span>
+          </div>
+          <div class="stage-top-right">
+            <span class="mini-pill" id="stageEnginePill">RH-H3</span>
+            <span class="mini-pill" id="stageProtoPill">fMP4</span>
+            <span class="mini-pill" id="stageRtfPill">RTF -</span>
+          </div>
+        </div>
+
+        <!-- Optional Live Subtitle / On-Air Caption HUD -->
+        <div class="caption-hud" id="captionHud" style="display:none;">
+          <span id="captionText"></span>
+        </div>
+
+        <!-- Hover / Auto-Hide Broadcast Control Bar -->
+        <div class="stage-controls" id="stageControls">
+          <div class="ctrl-group">
+            <button class="ctrl-btn" id="playPauseBtn" title="Play / Pause (Space)">❚❚</button>
+            <button class="ctrl-btn" id="muteBtn" title="Mute / Unmute (M)">🔇</button>
+            <input type="range" id="volSlider" min="0" max="1" step="0.05" value="1" class="vol-slider" title="Volume" />
+            <button class="ctrl-btn live-snap" id="liveSnapBtn" title="Jump to live edge">⚡ <span id="liveLagLabel">LIVE</span></button>
+          </div>
+          <div class="ctrl-group">
+            <button class="ctrl-btn active" id="ccToggleBtn" title="Toggle live captions">CC</button>
+            <button class="ctrl-btn" id="theaterBtn" title="Theater mode (T)">▭</button>
+            <button class="ctrl-btn" id="fsBtn" title="Fullscreen (F)">⤢</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Compact Telemetry Strip Underneath Stage -->
+      <div class="hud-grid">
+        <div class="hud-card"><span data-i18n="hud_rtf">Window / RTF</span><b id="hudRtf">-</b></div>
+        <div class="hud-card"><span data-i18n="hud_seam">Seam Peak</span><b id="hudSeam">-</b></div>
+        <div class="hud-card"><span data-i18n="hud_buffer">Stream / Buffer</span><b id="hudMargin">-</b></div>
+        <div class="hud-card"><span data-i18n="hud_latency">Reaction Latency</span><b id="hudLatency">-</b></div>
+      </div>
+
+      <button id="unmuteBanner" class="unmute-banner">🔊 Click to enable audio (browsers mute autoplay by default)</button>
+    </section>
+
+    <!-- Right Control Studio Column -->
+    <aside class="ctrl-col">
+      <nav class="tab-bar" role="tablist">
+        <button class="tab-btn active" data-tab="chat" data-i18n="tab_chat">💬 Live Chat</button>
+        <button class="tab-btn" data-tab="host" data-i18n="tab_host">🎭 Host &amp; Stage</button>
+        <button class="tab-btn" data-tab="egress" data-i18n="tab_egress">📡 Video Egress</button>
+        <button class="tab-btn" data-tab="config" data-i18n="tab_config">⚙️ Config</button>
+      </nav>
+
+      <!-- TAB 1: LIVE CHAT & INTERACTION -->
+      <div class="tab-panel active" id="tab-chat">
+        <div class="mode-bar">
+          <button id="modePassiveBtn" class="mode-btn active" data-mode="passive">🌊 Passive Presence</button>
+          <button id="modeProactiveBtn" class="mode-btn" data-mode="proactive">🎙️ Proactive Broadcast</button>
+        </div>
+
+        <div class="status-strip">
+          <span class="pill" id="hudState">INIT</span>
+          <span class="pill subtle" id="hudPromptState">-</span>
+          <span class="pill mood" id="hudMood">calm_warm</span>
+          <span class="chapter-text"><b id="hudChapter">-</b> · <span id="hudTopic">-</span></span>
+        </div>
+
+        <div class="viewer-bar">
+          <label for="nickIn" data-i18n="viewer_label">Viewer:</label>
+          <input id="nickIn" class="text-in nick-in" value="Alex" />
+          <div class="nick-chips" id="nickChips"></div>
+        </div>
+
+        <div class="quick-actions" id="quickBtns"></div>
+
+        <div class="send-row">
+          <input id="msgIn" class="text-in" placeholder="Send a live chat message..." />
+          <button class="btn primary" id="sendChatBtn" data-i18n="send_btn">Send</button>
+        </div>
+
+        <div class="toast-bar" id="sendStatus" style="display:none;"></div>
+
+        <div class="feed-wrap">
+          <div class="feed-head">
+            <span data-i18n="feed_title">Live Broadcast Transcript</span>
+            <label class="auto-scroll-toggle">
+              <input type="checkbox" id="autoScrollChk" checked />
+              <span data-i18n="auto_scroll">Auto-follow</span>
+            </label>
+          </div>
+          <div class="feed" id="feed"></div>
+        </div>
+      </div>
+
+      <!-- TAB 2: ZERO-RECOMPILE HOST, IMAGE, VOICE & RESOLUTION SWITCHER -->
+      <div class="tab-panel" id="tab-host">
+        <div class="panel-section">
+          <h3 data-i18n="switch_host_title">Switch Host &amp; Canvas (Zero-Recompile)</h3>
+          <p class="hint" data-i18n="switch_host_hint">Weights stay hot on GPU. Persona edits apply in &lt;50ms; new image/voice auto-builds prefix in ~1.5s; resolution switch reconfigures in ~4-8s.</p>
+          <div class="host-grid" id="hostGrid"></div>
+        </div>
+
+        <div class="panel-section">
+          <h3 data-i18n="resolution_title">Resolution &amp; Aspect Ratio</h3>
+          <div class="res-grid" id="resGrid"></div>
+        </div>
+
+        <div class="panel-section">
+          <h3 data-i18n="custom_media_title">Custom Reference Image / Voice Upload</h3>
+          <div class="form-row">
+            <label class="file-btn">
+              <span data-i18n="upload_img_btn">🖼️ Upload Image (PNG/JPG)</span>
+              <input type="file" id="uploadImgIn" accept=".png,.jpg,.jpeg,.webp" hidden />
+            </label>
+            <label class="file-btn">
+              <span data-i18n="upload_aud_btn">🎤 Upload Voice (WAV)</span>
+              <input type="file" id="uploadAudIn" accept=".wav,.mp3,.flac" hidden />
+            </label>
+          </div>
+          <div class="upload-meta" id="uploadMeta"></div>
+          <button class="btn primary full" id="applySessionBtn" data-i18n="apply_session_btn">Apply Host / Media / Resolution Live</button>
+        </div>
+
+        <div class="panel-section">
+          <h3 data-i18n="persona_title">Hot-Reload Persona &amp; Scene Labels (&lt;50ms, Zero Stream Reset)</h3>
+          <div class="form-grid">
+            <input id="pNameIn" class="text-in" data-i18n-placeholder="ph_host_name" placeholder="Host Name" />
+            <input id="pSceneTagIn" class="text-in" data-i18n-placeholder="ph_scene_tag" placeholder="Scene Tag (e.g. Rainy Neon Street)" />
+            <input id="pTitleIn" class="text-in span2" data-i18n-placeholder="ph_display_title" placeholder="Display Title" />
+            <input id="pIdleChapIn" class="text-in" data-i18n-placeholder="ph_idle_chap" placeholder="Idle Chapter Label" />
+            <input id="pIdleFeedIn" class="text-in" data-i18n-placeholder="ph_idle_feed" placeholder="Idle Transcript Label" />
+            <textarea id="pRoleIn" class="text-in span2" rows="2" data-i18n-placeholder="ph_role_summary" placeholder="Role summary / persona prompt..."></textarea>
+          </div>
+          <button class="btn accent full" id="applyPersonaBtn" data-i18n="apply_persona_btn">⚡ Hot-Reload Persona (&lt;50ms)</button>
+        </div>
+      </div>
+
+      <!-- TAB 3: PRODUCTION MULTI-SINK VIDEO EGRESS -->
+      <div class="tab-panel" id="tab-egress">
+        <div class="panel-section">
+          <h3 data-i18n="pull_urls_title">Direct Stream Pull URLs (VLC / ffplay / OBS Media Source)</h3>
+          <div class="copy-row">
+            <span class="copy-tag">fMP4</span>
+            <input id="pullFmp4Url" class="text-in mono" readonly />
+            <button class="btn sm" data-copy="pullFmp4Url" data-i18n="copy_btn">Copy</button>
+          </div>
+          <div class="copy-row">
+            <span class="copy-tag">HLS</span>
+            <input id="pullHlsUrl" class="text-in mono" readonly />
+            <button class="btn sm" data-copy="pullHlsUrl" data-i18n="copy_btn">Copy</button>
+          </div>
+        </div>
+
+        <div class="panel-section">
+          <h3 data-i18n="push_sink_title">Push Live Stream (RTMP / RTMPS / SRT — Zero Re-Encode)</h3>
+          <p class="hint" data-i18n="push_sink_hint">Isolated `-c copy` relay (H.264 + 48kHz AAC). Stream keys are automatically redacted in logs and telemetry; network drops never stall the GPU engine.</p>
+          <div class="form-row">
+            <select id="sinkProtoSel" class="text-in proto-sel">
+              <option value="rtmp">RTMP / RTMPS</option>
+              <option value="srt">SRT (Low-Latency)</option>
+              <option value="hls">Local HLS</option>
+            </select>
+            <input id="sinkUrlIn" class="text-in mono" placeholder="rtmp://live-push.example.com/live/stream_key" />
+            <button class="btn primary" id="addSinkBtn" data-i18n="add_sink_btn">+ Push</button>
+          </div>
+          <div class="sink-list" id="sinkList"></div>
+        </div>
+
+        <div class="panel-section">
+          <h3 data-i18n="record_title">MP4 Recording (Zero Re-Encode)</h3>
+          <div class="record-bar">
+            <span id="recordStatusText" class="hint" data-i18n="not_recording">Not recording</span>
+            <div class="ctrl-group">
+              <button class="btn danger sm" id="startRecBtn" data-i18n="start_rec_btn">● Start Recording</button>
+              <button class="btn sm" id="stopRecBtn" style="display:none;" data-i18n="stop_rec_btn">■ Stop</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 4: CONFIGURATION & TELEMETRY -->
+      <div class="tab-panel" id="tab-config">
+        <div class="panel-section">
+          <h3 data-i18n="perf_title">Real-Time Engine Breakdown</h3>
+          <div class="metric-grid">
+            <div class="hud-card"><span data-i18n="m_qwen">Qwen TP</span><b id="mQwen">-</b></div>
+            <div class="hud-card"><span data-i18n="m_dit">DiT Step</span><b id="mDit">-</b></div>
+            <div class="hud-card"><span data-i18n="m_vae">FP8/NVFP4 VAE</span><b id="mVae">-</b></div>
+            <div class="hud-card"><span data-i18n="m_pc">PC Minor</span><b id="mPc">-</b></div>
+            <div class="hud-card"><span data-i18n="m_aud">Audio RMS</span><b id="mAud">-</b></div>
+            <div class="hud-card"><span data-i18n="m_kbps">Bitrate</span><b id="mKbps">-</b></div>
+          </div>
+        </div>
+        <div class="panel-section">
+          <h3 data-i18n="eff_cfg_title">Effective Runtime Configuration (Redacted)</h3>
+          <pre class="cfg-pre" id="configPre">Loading...</pre>
+        </div>
+      </div>
+    </aside>
+  </main>
+
+  <!-- CINEMA / SINGLE-GPU OUTPUT WORKSPACE (H3 9+3 2+2/3+3/4+4 & Realita 5s-60s) -->
+  <section class="cinema-shell" id="cinemaShell" style="display:none;">
+    <!-- H3 INFINITE ONE-PROMPT 9+3 CINEMA VIEW -->
+    <div class="cinema-engine-grid" id="h3CinemaWorkspace">
+      <div class="cinema-left">
+        <div class="cinema-stage-card">
+          <div class="cinema-stage-head">
+            <strong id="cinemaProjTitle">RH-H3 Infinite Cinema Preview Stage</strong>
+            <div class="ctrl-group">
+              <select id="cinemaProjectSel" class="text-in mini-sel"></select>
+              <button class="btn sm" id="cinemaPlayMasterBtn" disabled data-ci18n="c_play_master">▶ Master MP4</button>
+              <a class="btn sm primary" id="cinemaDownloadBtn" style="display:none;text-decoration:none;" download data-ci18n="c_download">⬇ Download MP4</a>
+            </div>
+          </div>
+          <div class="cinema-video-wrap">
+            <video id="cinemaPlayer" controls playsinline></video>
+          </div>
+          <div class="cinema-player-foot">
+            <span class="hint" id="cinemaPlayerLabel">Ready</span>
+            <button class="btn primary sm" id="cinemaRenderBtn" disabled data-ci18n="c_render_btn">🚀 Render Full Film</button>
+          </div>
+        </div>
+
+        <div class="panel-section cinema-card">
+          <div class="cinema-stage-head">
+            <h3 data-ci18n="c_assets_title">AssetRegistry (9+3 Pool: ≤9 Img · ≤3 Vid · ≤3 Aud)</h3>
+            <div class="ctrl-group">
+              <label class="btn sm"><span data-ci18n="c_add_img">+ Ref Image</span><input type="file" id="cUploadImgIn" accept=".png,.jpg,.jpeg,.webp" hidden /></label>
+              <label class="btn sm"><span data-ci18n="c_add_vid">+ Ref Video</span><input type="file" id="cUploadVidIn" accept=".mp4,.mov,.mkv,.webm" hidden /></label>
+              <label class="btn sm"><span data-ci18n="c_add_aud">+ Ref Voice</span><input type="file" id="cUploadAudIn" accept=".wav,.mp3,.flac" hidden /></label>
+            </div>
+          </div>
+          <div class="assets-grid" id="cinemaAssetsGrid"></div>
+        </div>
+      </div>
+
+      <div class="cinema-right">
+        <div class="panel-section cinema-card">
+          <h3 data-ci18n="c_prompt_title">RH-H3 Infinite · One-Prompt 9+3 Cinema (MasterDirector v4.1)</h3>
+          <div class="preset-chips">
+            <button class="btn sm" data-cpreset="p1" data-ci18n="c_preset_1">🚀 Mars Bioluminescent Orchid</button>
+            <button class="btn sm" data-cpreset="p2" data-ci18n="c_preset_2">✂️ Papercraft Black Hole</button>
+            <button class="btn sm" data-cpreset="p3" data-ci18n="c_preset_3">💎 Obsidian Perfume Ad</button>
+          </div>
+          <textarea id="cinemaPromptIn" class="text-in" rows="3" placeholder="Describe ANY film in one sentence..."></textarea>
+          <div class="cinema-opts-row">
+            <label><span data-ci18n="c_backend">Render Backend</span>
+              <select id="cinemaBackendSel" class="text-in">
+                <option value="1gpu">1-GPU Seam-Zero Two-Pass (21.6 GiB)</option>
+                <option value="serve">Persistent Model Server (8/4-GPU)</option>
+              </select>
+            </label>
+            <label><span data-ci18n="c_tier">Two-Pass Tier</span>
+              <select id="cinemaTierSel" class="text-in">
+                <option value="2+2">2+2 Fast Draft</option>
+                <option value="3+3" selected>3+3 Balanced</option>
+                <option value="4+4">4+4 Cinema Pro</option>
+              </select>
+            </label>
+            <label><span data-ci18n="c_aspect">Aspect</span>
+              <select id="cinemaAspectSel" class="text-in">
+                <option value="768p_16x9">16:9 Cinema (1344×768)</option>
+                <option value="768p_9x16">9:16 Vertical (768×1344)</option>
+                <option value="1080p_9x16">9:16 True 1080p (1056×1920)</option>
+                <option value="768p_21x9">21:9 Scope (1536×672)</option>
+                <option value="768p_1x1">1:1 Square (768×768)</option>
+              </select>
+            </label>
+            <label><span data-ci18n="c_duration">Duration</span> (<b id="cinemaDurVal">30s</b>)
+              <input type="range" id="cinemaDurIn" min="12" max="90" step="3" value="30" />
+            </label>
+            <label><span data-ci18n="c_lang">Dialogue</span>
+              <select id="cinemaLangSel" class="text-in">
+                <option value="">Auto</option>
+                <option value="zh">中文</option>
+                <option value="en">English</option>
+              </select>
+            </label>
+            <label><span data-ci18n="c_style">Style Skill</span>
+              <select id="cinemaSkillSel" class="text-in">
+                <option value="">Auto Route</option>
+                <option value="3d-animation-short-generator">3D Animation</option>
+                <option value="papercraft-stop-motion-explainer">Papercraft Stop-Motion</option>
+                <option value="minimalist-product-ad-generator">Minimalist Product Ad</option>
+                <option value="brand-promo-video-generator">Brand Promo</option>
+                <option value="handdrawn-live-video-generator">Handdrawn</option>
+                <option value="paper-collage-explainer-generator">Paper Collage</option>
+                <option value="co-op-game-intro-generator">Co-op Game Intro</option>
+                <option value="music-video-subtitle-generator">Music Video</option>
+              </select>
+            </label>
+          </div>
+          <div class="cinema-actions-row">
+            <label class="chk-lbl"><input type="checkbox" id="cinemaBo2Chk" checked /> Best-of-2 Hero</label>
+            <label class="chk-lbl"><input type="checkbox" id="cinemaVlmChk" checked /> VLM Continuity Guard</label>
+            <button class="btn accent" id="cinemaPlanBtn" data-ci18n="c_plan_btn">✨ Plan Storyboard (Co-Pilot)</button>
+            <button class="btn primary" id="cinemaAutoBtn" data-ci18n="c_auto_btn">🎬 One-Click Plan &amp; Render</button>
+          </div>
+          <div class="toast-bar" id="cinemaStatusBar" style="display:none;"></div>
+        </div>
+
+        <div class="panel-section cinema-card">
+          <h3 data-ci18n="c_sb_title">Per-Window Director Co-Pilot (Prompt + 9+3 Refs)</h3>
+          <div class="storyboard-list" id="cinemaStoryboardList"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- SENSENOVA-REALITA SINGLE-GPU 5s-60s OUTPUT VIEW -->
+    <div class="cinema-engine-grid" id="realitaOutputWorkspace" style="display:none;">
+      <div class="cinema-left">
+        <div class="cinema-stage-card">
+          <div class="cinema-stage-head">
+            <strong id="realitaJobTitle" data-ci18n="r_stage_title">SenseNova-Realita Single-GPU Output</strong>
+            <div class="ctrl-group">
+              <select id="realitaJobSel" class="text-in mini-sel"></select>
+              <a class="btn sm primary" id="realitaDownloadBtn" style="display:none;text-decoration:none;" download data-ci18n="c_download">⬇ Download MP4</a>
+            </div>
+          </div>
+          <div class="cinema-video-wrap">
+            <video id="realitaPlayer" controls playsinline></video>
+          </div>
+          <div class="cinema-player-foot">
+            <span class="hint" id="realitaMetricsLabel">Ready · 1x RTX 5090 NVFP4 + b4_4fwd + DecoCompact</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="cinema-right">
+        <div class="panel-section cinema-card">
+          <h3 data-ci18n="r_panel_title">SenseNova-Realita SM120 · Single-GPU 1-Pass (5s–60s)</h3>
+          <textarea id="realitaPromptIn" class="text-in" rows="3" data-ci18n-placeholder="r_prompt_ph" placeholder="Describe the subject's motion, expression, and spoken dialogue..."></textarea>
+          <input id="realitaGlobalIn" class="text-in" data-ci18n-placeholder="r_global_ph" placeholder="Optional global scene / lighting context..." />
+
+          <div class="cinema-opts-row">
+            <label><span data-ci18n="r_mode">Task Mode</span>
+              <select id="realitaModeSel" class="text-in">
+                <option value="ref2va">Ref2VA (Image -> Audio+Video)</option>
+                <option value="refa2v">RefA2V (Image + Drive Audio -> Video)</option>
+                <option value="refa2va">RefA2VA (Image + Voice Ref -> AV)</option>
+              </select>
+            </label>
+            <label><span data-ci18n="r_res">Resolution</span>
+              <select id="realitaResSel" class="text-in">
+                <option value="544x960">544×960 (9:16 Fast · 60s in 137s)</option>
+                <option value="768x1344" selected>768×1344 (9:16 True 768p)</option>
+                <option value="768x1024">768×1024 (3:4 Portrait)</option>
+                <option value="1344x768">1344×768 (16:9 Cinema)</option>
+              </select>
+            </label>
+            <label><span data-ci18n="r_duration">Duration</span>
+              <select id="realitaDurSel" class="text-in">
+                <option value="5">5s (Quick Smoke)</option>
+                <option value="15" selected>15s</option>
+                <option value="30">30s</option>
+                <option value="60">60s (Constant VRAM)</option>
+              </select>
+            </label>
+            <label><span data-ci18n="r_seed">Seed</span>
+              <input id="realitaSeedIn" type="number" class="text-in" value="42" />
+            </label>
+          </div>
+
+          <div class="form-row">
+            <label class="file-btn">
+              <span data-ci18n="r_add_img">🖼️ + Ref Image (1–6)</span>
+              <input type="file" id="realitaUploadImgIn" accept=".png,.jpg,.jpeg,.webp" hidden />
+            </label>
+            <label class="file-btn">
+              <span data-ci18n="r_add_aud">🎤 + Voice / Drive WAV</span>
+              <input type="file" id="realitaUploadAudIn" accept=".wav,.mp3,.flac" hidden />
+            </label>
+          </div>
+          <div class="upload-meta" id="realitaUploadsMeta"></div>
+
+          <div class="cinema-actions-row">
+            <button class="btn primary full" id="realitaGenerateBtn" data-ci18n="r_gen_btn">🚀 Generate Single-GPU Video</button>
+          </div>
+          <div class="toast-bar" id="realitaStatusBar" style="display:none;"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <script src="/static/studio.js"></script>
+  <script src="/static/cinema.js"></script>
+</body>
+</html>

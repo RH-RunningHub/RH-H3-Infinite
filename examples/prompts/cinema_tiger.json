@@ -1,0 +1,298 @@
+{
+  "spec": {
+    "project_id": "cinema_tiger_smoke",
+    "prompt": "A crimson-robed martial artist walks steadily through falling snow beside a majestic white tiger in a quiet pine forest, pausing as wind rustles the snowy branches.",
+    "title": "Snow & White Tiger — Zero-API-Key Smoke",
+    "lang": "en",
+    "genre": "cinematic_action",
+    "style_skill": "",
+    "width": 768,
+    "height": 1344,
+    "target_duration_s": 14.0,
+    "visual_style_en": "Cinematic 35mm winter wuxia film photography, crisp overcast snow daylight, rich woven crimson silk and white tiger fur detail, natural falling snowflakes, shallow depth of field.",
+    "bgm_policy": "none",
+    "enable_best_of_2": false,
+    "enable_vlm_guard": false,
+    "steps": 4,
+    "quality_tier": "2+2"
+  },
+  "registry": {
+    "assets": {
+      "char_warrior": {
+        "asset_id": "char_warrior",
+        "name": "Crimson Martial Artist",
+        "kind": "image",
+        "category": "character",
+        "desc_en": "a poised young East Asian martial artist with dark hair tied in a neat high topknot, wearing a deep crimson layered silk wuxia robe with dark leather bracers and a sheathed straight sword at the waist",
+        "desc_zh": "身着深红色层叠丝绸武侠长袍、深色皮护腕、腰佩长剑的年轻武者",
+        "voice_desc_en": "calm, low, grounded young voice",
+        "path": "",
+        "status": "pending_bootstrap",
+        "priority": "hero",
+        "linked_voice_asset_id": "",
+        "first_seen_window": null,
+        "metadata": {}
+      },
+      "char_tiger": {
+        "asset_id": "char_tiger",
+        "name": "White Tiger",
+        "kind": "image",
+        "category": "character",
+        "desc_en": "a massive Bengal white tiger with thick snow-white fur, sharp ink-black stripes, pale icy-blue eyes, and steady muscular stride",
+        "desc_zh": "毛发雪白、黑色条纹分明、眼神清冽的雄伟白虎",
+        "voice_desc_en": "",
+        "path": "",
+        "status": "pending_bootstrap",
+        "priority": "hero",
+        "linked_voice_asset_id": "",
+        "first_seen_window": null,
+        "metadata": {}
+      },
+      "loc_snow_pine": {
+        "asset_id": "loc_snow_pine",
+        "name": "Snowy Pine Forest",
+        "kind": "image",
+        "category": "location",
+        "desc_en": "a quiet winter mountain pine forest blanketed in untouched deep snow with dark pine trunks, snow-laden boughs, and soft drifting snowflakes under overcast silver sky",
+        "desc_zh": "银灰阴天下的冬日雪松林，积雪厚重，雪花轻落",
+        "voice_desc_en": "",
+        "path": "",
+        "status": "pending_bootstrap",
+        "priority": "aux",
+        "linked_voice_asset_id": "",
+        "first_seen_window": null,
+        "metadata": {}
+      }
+    }
+  },
+  "scenes": [
+    {
+      "scene_id": "scene_01",
+      "title": "Snowy Pine Clearing",
+      "location_asset_id": "loc_snow_pine",
+      "character_asset_ids": [
+        "char_warrior",
+        "char_tiger"
+      ],
+      "prop_asset_ids": [],
+      "dramatic_goal": "Establish the quiet bond between the crimson-robed martial artist and the white tiger walking through falling winter snow.",
+      "mood": "serene, focused, atmospheric",
+      "target_duration_s": 14.0,
+      "soundscape_base": "Soft boots crunching in fresh snow, heavy cushioned tiger paws pressing into powder, gentle cold wind brushing pine needles.",
+      "music_cue": "N/A",
+      "bgm_style": "none"
+    }
+  ],
+  "windows": [
+    {
+      "window_id": 0,
+      "scene_id": "scene_01",
+      "shot_id": "shot_01a",
+      "transition_in": "CUT",
+      "latent_frames": 37,
+      "audio_mode": "silent_or_foley",
+      "framing": "medium",
+      "subject_facing": "front_three_quarter",
+      "window_summary": "The crimson-robed martial artist walks steadily forward through falling snow beside the white tiger along a quiet pine forest trail.",
+      "opening_state": "",
+      "visual_beat": "Crimson Martial Artist walks at an unhurried, balanced pace toward the camera along a snow-covered mountain path while White Tiger strides calmly at their side, thick white fur dusted with fresh snowflakes and deep crimson silk hems billowing softly in the winter breeze inside Snowy Pine Forest.",
+      "sub_shots": [],
+      "camera_motion": "Smooth steadicam tracking backward at eye level, keeping both figures framed cleanly in vertical 9:16 composition.",
+      "lighting_style": "Soft diffused winter overcast daylight with cool blue shadows in the snow and crisp contrast on the deep crimson silk robe.",
+      "continuity_handoff": "Both figures continue stepping forward side by side through drifting snow as a gentle gust lifts the edge of the crimson cloak.",
+      "dialogue_turns": [],
+      "soundscape": "Crisp footsteps crunching in powder snow, muted paws padding alongside, soft winter breeze rustling snow-covered pine boughs.",
+      "music": "N/A",
+      "refs": {
+        "visuals": [
+          {
+            "asset_id": "char_warrior",
+            "role": "subject",
+            "subject_name": "Crimson Martial Artist",
+            "retention": "fully_preserved",
+            "usage": "Primary protagonist walking through the snowy pine forest.",
+            "retention_detail": "Deep crimson layered silk robe, dark topknot hair, leather bracers, and calm expression.",
+            "banned_terms": [],
+            "priority": "hero",
+            "slot": "",
+            "subject_label": ""
+          },
+          {
+            "asset_id": "char_tiger",
+            "role": "subject",
+            "subject_name": "White Tiger",
+            "retention": "fully_preserved",
+            "usage": "Companion white tiger walking beside the martial artist.",
+            "retention_detail": "Snow-white fur with crisp ink-black stripes and pale blue eyes.",
+            "banned_terms": [],
+            "priority": "hero",
+            "slot": "",
+            "subject_label": ""
+          },
+          {
+            "asset_id": "loc_snow_pine",
+            "role": "location",
+            "subject_name": "Snowy Pine Forest",
+            "retention": "fully_preserved",
+            "usage": "Winter mountain pine forest trail covered in snow.",
+            "retention_detail": "Tall dark pines, deep snowbanks, drifting snowflakes.",
+            "banned_terms": [],
+            "priority": "aux",
+            "slot": "",
+            "subject_label": ""
+          }
+        ],
+        "videos": [],
+        "audios": []
+      },
+      "bootstrap_harvest_assets": [
+        "char_warrior",
+        "char_tiger",
+        "loc_snow_pine"
+      ],
+      "hero_shot": true,
+      "j_cut_ms": 0,
+      "l_cut_ms": 0,
+      "seed": 1001,
+      "compiled_prompt": "",
+      "custom_prompt_override": "",
+      "status": "planned",
+      "handle_id": null,
+      "output_mp4": "",
+      "output_wav": "",
+      "thumbnail_png": "",
+      "qa_report": {}
+    },
+    {
+      "window_id": 1,
+      "scene_id": "scene_01",
+      "shot_id": "shot_01b",
+      "transition_in": "CONTINUE",
+      "latent_frames": 37,
+      "audio_mode": "silent_or_foley",
+      "framing": "medium",
+      "subject_facing": "front_three_quarter",
+      "window_summary": "Continuing forward without a cut, the martial artist slows to a stop as the white tiger halts beside them and looks into the snowy pines.",
+      "opening_state": "Mid-stride walking forward side by side through falling snowflakes with the crimson silk hem swaying in the breeze.",
+      "visual_beat": "Crimson Martial Artist gradually slows their stride to a calm halt in the snowy clearing, resting one hand lightly on the hilt of the sheathed sword while White Tiger pauses beside them, exhaling a faint plume of warm breath into the crisp winter air inside Snowy Pine Forest.",
+      "sub_shots": [],
+      "camera_motion": "Gentle decelerating steadicam push settling into a steady medium two-shot.",
+      "lighting_style": "Soft diffused winter overcast daylight with cool blue shadows in the snow and crisp contrast on the deep crimson silk robe.",
+      "continuity_handoff": "Both stand poised in the falling snow, turning their gaze slightly toward the distant pines.",
+      "dialogue_turns": [],
+      "soundscape": "Snow footsteps slowing and stopping, faint exhaled breath in cold air, quiet wind whispering through snow-heavy pine branches.",
+      "music": "N/A",
+      "refs": {
+        "visuals": [
+          {
+            "asset_id": "char_warrior",
+            "role": "subject",
+            "subject_name": "Crimson Martial Artist",
+            "retention": "fully_preserved",
+            "usage": "Same crimson-robed martial artist coming to a calm halt.",
+            "retention_detail": "Deep crimson silk robe, dark topknot hair, identical facial features.",
+            "banned_terms": [],
+            "priority": "hero",
+            "slot": "",
+            "subject_label": ""
+          },
+          {
+            "asset_id": "char_tiger",
+            "role": "subject",
+            "subject_name": "White Tiger",
+            "retention": "fully_preserved",
+            "usage": "Same white tiger halting beside the martial artist.",
+            "retention_detail": "Snow-white fur, sharp black stripes, pale blue eyes.",
+            "banned_terms": [],
+            "priority": "hero",
+            "slot": "",
+            "subject_label": ""
+          }
+        ],
+        "videos": [],
+        "audios": []
+      },
+      "bootstrap_harvest_assets": [],
+      "hero_shot": false,
+      "j_cut_ms": 0,
+      "l_cut_ms": 0,
+      "seed": 1002,
+      "compiled_prompt": "",
+      "custom_prompt_override": "",
+      "status": "planned",
+      "handle_id": null,
+      "output_mp4": "",
+      "output_wav": "",
+      "thumbnail_png": "",
+      "qa_report": {}
+    },
+    {
+      "window_id": 2,
+      "scene_id": "scene_01",
+      "shot_id": "shot_02",
+      "transition_in": "CUT",
+      "latent_frames": 37,
+      "audio_mode": "silent_or_foley",
+      "framing": "closeup",
+      "subject_facing": "front_three_quarter",
+      "window_summary": "A tight close-up frames the martial artist gently touching the white tiger's snow-dusted shoulder as snowflakes drift across the foreground.",
+      "opening_state": "",
+      "visual_beat": "In an intimate close-up, Crimson Martial Artist gently places a gloved hand against the thick snowy shoulder of White Tiger while snowflakes settle on the crimson collar and white fur; the tiger blinks slowly with calm pale blue eyes as winter snow drifts past Snowy Pine Forest.",
+      "sub_shots": [],
+      "camera_motion": "Subtle handheld close-up breathing slowly with shallow depth of field.",
+      "lighting_style": "Soft diffused winter overcast daylight with crisp specular catchlights in the tiger's eyes and deep crimson silk folds.",
+      "continuity_handoff": "Quiet composed closing moment in falling snow.",
+      "dialogue_turns": [],
+      "soundscape": "Soft brush of silk sleeve against fur, gentle winter wind, distant snow slipping lightly from a pine branch.",
+      "music": "N/A",
+      "refs": {
+        "visuals": [
+          {
+            "asset_id": "char_warrior",
+            "role": "subject",
+            "subject_name": "Crimson Martial Artist",
+            "retention": "fully_preserved",
+            "usage": "Close-up of the martial artist beside the tiger.",
+            "retention_detail": "Identical facial features, dark topknot hair, deep crimson silk collar and dark bracers.",
+            "banned_terms": [],
+            "priority": "hero",
+            "slot": "",
+            "subject_label": ""
+          },
+          {
+            "asset_id": "char_tiger",
+            "role": "subject",
+            "subject_name": "White Tiger",
+            "retention": "fully_preserved",
+            "usage": "Close-up of the white tiger standing calmly beside the martial artist.",
+            "retention_detail": "Identical snow-white fur, sharp ink-black stripe pattern, pale icy-blue eyes.",
+            "banned_terms": [],
+            "priority": "hero",
+            "slot": "",
+            "subject_label": ""
+          }
+        ],
+        "videos": [],
+        "audios": []
+      },
+      "bootstrap_harvest_assets": [],
+      "hero_shot": true,
+      "j_cut_ms": 0,
+      "l_cut_ms": 0,
+      "seed": 1003,
+      "compiled_prompt": "",
+      "custom_prompt_override": "",
+      "status": "planned",
+      "handle_id": null,
+      "output_mp4": "",
+      "output_wav": "",
+      "thumbnail_png": "",
+      "qa_report": {}
+    }
+  ],
+  "final_mp4": "",
+  "director_stats": {
+    "source": "preplanned_zero_api_key_smoke",
+    "version": "master_director_v4.1"
+  }
+}

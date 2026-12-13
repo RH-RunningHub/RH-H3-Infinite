@@ -1,0 +1,89 @@
+# RH-H3-Infinite v1.0.0 — Unified Runtime Default Configuration
+# Override priority: CLI args > ENV vars (.env / shell) > Profile YAML > this file > dataclass defaults.
+# ZERO machine-specific paths — set H3_MODEL_DIR / REALITA_MODEL_DIR / H3_LLM_* in .env or environment.
+
+paths:
+  h3_model_dir: "${H3_MODEL_DIR:-./models/MiniMax-H3}"
+  h3_int8c_dir: "${H3_INT8C_DIR:-}"
+  h3_lora_path: "${H3_LORA_PATH:-./checkpoints/release_v1}"
+  h3_upscaler_path: "${H3_UPSCALER_PATH:-./models/lbh_upscaler_2d.safetensors}"
+  realita_model_dir: "${REALITA_MODEL_DIR:-./models/SenseNova-Realita}"
+  realita_nvfp4_dir: "${REALITA_NVFP4_DIR:-./models/SenseNova-Realita-NVFP4}"
+  kernel_build_dir: "${H3_KERNEL_BUILD_DIR:-./build}"
+  assets_root: "${H3_ASSETS_ROOT:-./examples/assets}"
+  output_dir: "${H3_OUTPUT_DIR:-./outputs}"
+  cache_dir: "${H3_CACHE_DIR:-~/.cache/rh_h3_infinite}"
+  server_url: "${H3_SERVER_URL:-http://127.0.0.1:7870}"
+
+engine:
+  backend: "h3"               # "h3" (RH-H3 Infinite) | "realita" (SenseNova-Realita SM120)
+  gpus: 8
+  host: "chloe_neon_en_female"
+  profile: "768p_9x16_rt"
+  width: 768
+  height: 1344
+  ref_image: ""               # Optional override (defaults to host.visual.ref_image_path)
+  ref_audio: ""               # Optional override (defaults to host.vocal.ref_audio_path)
+  prefix_pt: ""               # Optional explicit .pt; empty = auto OnlinePrefixEngine cache/build
+  target_text_tokens: 1536
+  latent_frames: 37           # 37 latents = 4.25s emitted window (H3 steady geometry)
+  idle_latent_frames: 37
+  num_windows: 0              # 0 = infinite live broadcast
+  pace_realtime: true
+  lead_s: 0.65
+  idle_abort: true
+  seed: 88000
+
+sparse_attn:
+  mode: "auto"                # auto (>=900k px -> on) | on | off
+  dense_layers: [0, 49]       # Keep first & last DiT layers dense for reference sharpness
+  win_frames: 4
+  halo_frames: 4
+  anchor_frames: 1
+  sink_video_stride: 2
+
+audio:
+  sample_rate_in: 32000       # Internal H3 Audio VAE sample rate
+  sample_rate_out: 48000      # Universal broadcast egress sample rate (RTMP/SRT/MSE/WebRTC)
+  limiter_target: 0.58        # -2.5 dBTP ceiling preventing 192k AAC inter-sample clipping
+  xfade_ms: 15                # Equal-power cosine crossfade across window boundaries
+  bed_db_override: null       # null = honor per-host ambient_bed_db
+  indoor_max_rms: 0.0022
+
+agent:
+  enabled: true
+  mode: "passive"             # passive (living presence + organic reaction) | proactive
+  llm_base_url: "${H3_LLM_BASE_URL:-https://api.openai.com/v1}"
+  llm_model: "${H3_LLM_MODEL:-gpt-4o-mini}"
+  llm_api_key: "${H3_LLM_API_KEY:-}"
+  llm_timeout_s: 10.0
+  max_retries: 2
+
+encoder:
+  video_codec: "h264_nvenc"
+  gpu_index: 0                # Dedicated NVENC hardware encoder GPU index
+  preset: "p4"
+  tune: "hq"
+  cq: 13
+  maxrate_kbps: 0             # 0 = unconstrained VBR
+  bufsize_kbps: 0
+  gop_frames: 48              # Standard 2.0s broadcast IDR cadence @ 24fps
+  rc_lookahead: 8
+  temporal_aq: true
+  aq_strength: 6
+  audio_bitrate: "192k"
+  deband: false
+
+egress:
+  fmp4_web: true              # Ultra-low-latency HTTP chunked fMP4 -> Browser MSE / VLC / OBS
+  hls_enabled: false          # Optional zero-re-encode 1s HLS fallback
+  record_mp4: false           # Clean MP4 recording ({host_id}_{W}x{H}_{ts}.mp4)
+  rtmp_targets: []            # List of {id, url, enabled} — also hot-configurable via /api/v1/egress
+  srt_targets: []             # List of {id, url, enabled} — also hot-configurable via /api/v1/egress
+
+web:
+  host: "${H3_WEB_HOST:-0.0.0.0}"
+  port: 8000
+  enable_host_switcher: true
+  enable_egress_controls: true
+  enable_config_panel: true

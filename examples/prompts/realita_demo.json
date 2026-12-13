@@ -1,0 +1,24 @@
+{
+  "name": "realita_chloe_neon_demo",
+  "engine": "realita",
+  "mode": "ref2va",
+  "duration_s": 5,
+  "width": 544,
+  "height": 960,
+  "fps": 24,
+  "seed": 42,
+  "step_mode": "b4_4fwd",
+  "attn_backend": "deco_compact",
+  "ref_images": [
+    "examples/assets/chloe_neon_en_768x1344.jpg"
+  ],
+  "ref_audio": "examples/assets/chloe_en.wav",
+  "prompt": "A lively young Caucasian woman with wavy chestnut-brown hair in a black leather jacket stands on a rain-slicked neon downtown street at night, smiling warmly toward the camera and speaking casually in natural English: \"Hey everyone! The rain just made all these neon lights bounce off the street tonight—glad you're hanging out with me!\" Quiet rainy night street ambience, clean close microphone.",
+  "zh_variant": {
+    "ref_images": [
+      "examples/assets/xiaoman_beach_9x16.jpg"
+    ],
+    "ref_audio": "examples/assets/xiaoman_zh.wav",
+    "prompt": "阳光明媚的晴天海边沙滩上，留着浅粉色长直发、穿白色露肩夏装的年轻女生对着镜头元气微笑，用自然爽朗的普通话说道：“哈喽刚刷进来的小伙伴，今天海边太阳超好、海风也特别舒服，你们那儿天气怎么样呀？”背景是轻柔的远海浪声，人声清晰干净。"
+  }
+}

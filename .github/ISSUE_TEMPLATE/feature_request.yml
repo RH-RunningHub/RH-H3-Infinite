@@ -1,0 +1,24 @@
+name: Feature Request
+description: Suggest a new feature, hardware topology, or kernel optimization for RH-H3-Infinite
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Feature summary
+      description: What capability would you like to add or improve?
+    validations:
+      required: true
+  - type: textarea
+    id: motivation
+    attributes:
+      label: Motivation & use case
+      description: What workflow, GPU topology, or quality/latency goal does this unlock?
+    validations:
+      required: true
+  - type: textarea
+    id: design
+    attributes:
+      label: Proposed design (optional)
+      description: Any thoughts on CLI flags, kernel interfaces, or config schema.

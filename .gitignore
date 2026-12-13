@@ -1,0 +1,51 @@
+# Secrets & local environment (NEVER commit!)
+.env
+.env.*
+!.env.example
+
+# Python, build, and OS clutter
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.venv/
+venv/
+dist/
+.DS_Store
+*.bak
+uv.lock
+
+# Compiled CUDA/C++ kernel binaries & JIT caches (reproducible via `bash kernels/build.sh --all`)
+build/
+*.so
+*.so.*
+*.o
+*.flags
+cache/
+
+# Model weights, checkpoints, runtime outputs, logs, sockets
+models/
+checkpoints/
+outputs/
+*.log
+*.sock
+*.pt
+*.pth
+*.safetensors
+*.bin
+*.ckpt
+
+# Large media artifacts (keep compressed starter voice WAVs in examples/assets/)
+*.mp4
+*.mov
+*.mkv
+*.ts
+*.fmp4
+*.m3u8
+*.wav
+*.mp3
+*.flac
+!examples/assets/*.wav

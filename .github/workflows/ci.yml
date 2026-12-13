@@ -1,0 +1,77 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  cpu-ci:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.12"]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install CPU test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install setuptools wheel ruff pytest httpx pyyaml pydantic fastapi uvicorn python-multipart pillow numpy scipy soundfile einops
+          pip install --no-deps --no-build-isolation -e .
+
+      - name: Lint with Ruff
+        run: ruff check rh_infinite kernels tests
+
+      - name: Syntax check (AST compileall)
+        run: python -m compileall -q rh_infinite kernels
+
+      - name: Enforce acyclic kernels/ leaf boundary
+        run: |
+          python - <<'PY'
+          import ast
+          from pathlib import Path
+          bad = []
+          banned_prefixes = ("rh_infinite", "h3" + "_runtime")
+          for p in Path("kernels").rglob("*.py"):
+              tree = ast.parse(p.read_text(encoding="utf-8"), filename=str(p))
+              for node in ast.walk(tree):
+                  if isinstance(node, ast.Import):
+                      for alias in node.names:
+                          if alias.name.startswith(banned_prefixes):
+                              bad.append(f"{p}: import {alias.name}")
+                  elif isinstance(node, ast.ImportFrom) and node.module:
+                      if node.module.startswith(banned_prefixes):
+                          bad.append(f"{p}: from {node.module} import ...")
+          assert not bad, "Forbidden upward imports in kernels/:\n" + "\n".join(bad)
+          print("kernels/ acyclic leaf check PASSED")
+          PY
+
+      - name: CLI smoke check (CPU)
+        run: |
+          rh-infinite --help
+          rh-infinite doctor
+
+      - name: Check max file size (< 1 MB)
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          oversized = [
+              (str(p), p.stat().st_size)
+              for p in Path(".").rglob("*")
+              if p.is_file() and ".git" not in p.parts and p.stat().st_size > 1_000_000
+          ]
+          assert not oversized, f"Files exceeding 1 MB: {oversized}"
+          print("File size gate (<1 MB) PASSED")
+          PY
+
+      - name: Run CPU test suite and hygiene gate
+        run: pytest tests/ -v

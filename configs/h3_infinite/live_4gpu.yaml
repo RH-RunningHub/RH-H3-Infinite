@@ -1,0 +1,29 @@
+# RH-H3 Infinite — 4-GPU Live Configuration (TP4xCP1, single PCIe Switch GPUs 0-3)
+# Uses parameterized NVFP4 TP4 pipeline with cp_size=1 (no cross-NUMA CP2 Ring DMA).
+
+engine:
+  backend: "h3"
+  gpus: 4
+  topology: "tp4_cp1"
+  tp_size: 4
+  cp_size: 1
+  profile: "640p_9x16_rt"
+  width: 640
+  height: 1152
+  latent_frames: 37
+  idle_latent_frames: 37
+  pace_realtime: true
+  lead_s: 0.65
+  idle_abort: true
+
+sparse_attn:
+  mode: "auto"
+  dense_layers: [0, 49]
+  win_frames: 4
+  halo_frames: 4
+  anchor_frames: 1
+  sink_video_stride: 2
+
+encoder:
+  video_codec: "h264_nvenc"
+  gpu_index: 0

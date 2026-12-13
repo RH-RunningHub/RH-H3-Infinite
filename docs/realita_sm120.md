@@ -1,0 +1,123 @@
+# SenseNova-Realita SM120 Guide: 8/4-GPU Real-Time Live & Single-GPU 5s–60s Output
+
+**SenseNova-Realita SM120** (`rh_infinite/realita/`) brings native Blackwell `sm_120` acceleration (`NVFP4-RHT16`, fused QKV+RoPE+AdaLN ops, `b4_4fwd`, `deco_compact`, and Switch-Aware 4/8-GPU Parallel NVFP4+FP8 VAE) to the Apache-2.0 causal chunked-streaming `SenseNova-Realita V1.0` audio-video foundation model.
+
+- **4× RTX 5090 (`TP4×CP1` @ `500 W`)**: **`24.90–26.25 fps`** (`RTF 0.914–0.964`) across all 6 portrait/landscape true 768p (`768×1344` / `1344×768`) × driving-mode (`Ref2VA / RefA2V / RefA2VA`) combinations, **`TTFF_warm 726–758 ms`**, full-stack co-resident VRAM **`≤ 21.00 GiB/GPU`** — matching and surpassing official 8-GPU `LightX2V` (`24.78–25.34 fps`) at **half the GPU cost**.
+- **8× RTX 5090 (`TP4×CP2` + Switch-Aware 8-GPU Parallel VAE)**: **`32.83–34.95 fps`** (`RTF 0.687–0.731`) at `768×1344`, **`TTFF_warm 577–608 ms`**, holding **`32.62 fps`** even with 9 reference images (budget ON) and **`25.65 fps`** even in lossless uncompressed `5fwd + deco_dense`.
+- **1× RTX 5090 (`TP1×CP1`)**: Continuous `5s / 15s / 30s / 60s` offline generation with strict **`ΔVRAM = 0.000 GiB`** (`28.96 GiB` @ 768p): **`82.64 s`** for 15 s, **`141.31 s`** for 30 s, **`258.79 s`** for 60 s (`768×1344`), and only **`137.37 s`** (2.29 min) for 60 s at `544×960`.
+
+---
+
+## 1. Installation & SM120 NVFP4 Weight Quantization
+
+### 1.1 Install Optional Realita Dependency & Build Kernels
+
+```bash
+# 1. Install RH-H3-Infinite with Blackwell + SenseNova-Realita extras
+pip install -e ".[blackwell,realita]"
+
+# 2. Compile the 3 Realita + Qwen-TP4 SM120 shared libraries (or --all for all 22)
+CUDA_HOME=/usr/local/cuda-13.0 CUDA_ARCH=sm_120 bash kernels/build.sh --realita
+```
+
+This builds `librealita_nvfp4.so`, `librealita_fused_ops.so`, and `libqwen_tp4_ops.so` into `./build/` (resolved cleanly via `kernels._lib_resolver.resolve_kernel_so`).
+
+### 1.2 Download Weights & Quantize to SM120 NVFP4 (Once per Machine)
+
+Download upstream `SenseNova-Realita V1.0` into `REALITA_MODEL_DIR` (`./models/SenseNova-Realita`) and `MiniMax-H3` (providing the shared Video/Audio VAE and Qwen3-VL tokenizer/encoder) into `H3_MODEL_DIR` (`./models/MiniMax-H3`), then run the built-in quantizer once to produce `REALITA_NVFP4_DIR` (`./models/SenseNova-Realita-NVFP4`):
+
+```bash
+# Quantize the 50-layer SenseNova-Realita DiT to Blackwell NVFP4-RHT16 (~10.4 GiB)
+python -m rh_infinite.realita.core.quantize dit \
+  --src "${REALITA_MODEL_DIR:-./models/SenseNova-Realita}/transformer_realita" \
+  --dst "${REALITA_NVFP4_DIR:-./models/SenseNova-Realita-NVFP4}"
+
+# Optional: Quantize 50-layer Qwen3-VL encoder for 4-GPU PP4 / TP4 low-latency live prefill
+python -m rh_infinite.realita.core.quantize qwen-pp4 \
+  --src "${H3_MODEL_DIR:-./models/MiniMax-H3}" \
+  --dst "${REALITA_NVFP4_DIR:-./models/SenseNova-Realita-NVFP4}/qwen_pp4"
+```
+
+---
+
+## 2. 4-GPU & 8-GPU Real-Time Interactive Live Streaming
+
+### 2.1 Recommended Topology Selection
+
+| Hardware | Topology | Power Cap | `768×1344` Steady FPS (RTF) | `TTFF_warm` / `TTFF_cold` | Co-Resident Peak VRAM |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **`4× RTX 5090`** *(Single PCIe Switch)* | **`TP4×CP1`** | `500 W` *(recommended)* | **`25.07–26.25 fps`** (`0.914–0.957`) | **`729–758 ms`** / `2.20–2.25 s` | `15.61 GiB` DiT (`21.00 GiB` full stack) |
+| **`4× RTX 5090`** *(Single PCIe Switch)* | `TP4×CP1` | `450 W` *(power-limited)* | `23.22–24.70 fps` (`0.972–1.033`) | `790–820 ms` | `16.09 GiB` DiT |
+| **`8× RTX 5090`** *(Dual PCIe Switch)* | **`TP4×CP2`** | `450 W` *(optimal efficiency)* | **`32.60–34.50 fps`** (`0.696–0.736`) | **`582–614 ms`** / `2.29–2.35 s` | `15.69–18.16 GiB/GPU` |
+| **`8× RTX 5090`** *(Dual PCIe Switch)* | **`TP4×CP2`** | `500 W` *(peak throughput)* | **`32.83–34.95 fps`** (`0.687–0.731`) | **`577–608 ms`** / `2.31–2.34 s` | `15.69–18.16 GiB/GPU` |
+
+> [!TIP]
+> **Power-Cap Scaling Law**:
+> - On **4× RTX 5090 (`TP4×CP1`)**, GPUs are power-bound at 450 W; raising the limit to `500 W` (still `75 W` below RTX 5090's `575 W` nominal TDP) boosts throughput by **`+8.0%`** and pushes all 6 portrait/landscape 768p configurations cleanly past the `24 fps` real-time bar (`24.90–26.25 fps`).
+> - On **8× RTX 5090 (`TP4×CP2`)**, per-GPU draw sits at only `270–310 W`, so `450 W` and `500 W` differ by just `0.6%` — `450 W` is already optimal.
+> - **Never use `TP8×CP1` on dual PCIe Switch nodes**: cross-switch AllReduces slow DiT by **`+16.7%–+19.4%`** (`28.71 fps` vs. `32.60 fps` @ 450 W). Always use `TP4×CP2` for 8 GPUs.
+
+### 2.2 Launch Commands (4-GPU & 8-GPU Live + Persistent Server)
+
+```bash
+# Option A: Persistent Model Server + Thin Live Driver + Demo Web Studio (4-GPU 768p Real-Time!)
+CUDA_VISIBLE_DEVICES=0,1,2,3 rh-infinite serve --engine realita --gpus 4 --port 7870
+rh-infinite live --engine realita --gpus 4 --host-id chloe_neon_en_female --profile 768p_9x16_rt
+rh-infinite web --engine realita --host 0.0.0.0 --port 8000
+
+# Option B: 8-GPU TP4xCP2 + Switch-Aware 8-GPU Parallel VAE (32.8-35.0 fps @ 768x1344!)
+rh-infinite serve --engine realita --gpus 8 --port 7870
+rh-infinite live --engine realita --gpus 8 --host-id xiaoman_beach_9x16 --profile 768p_9x16_rt
+```
+
+All three SenseNova-Realita driving modes are supported out-of-the-box:
+- **`Ref2VA`**: Reference image(s) + text prompt → joint video + audio generation.
+- **`RefA2V`**: Reference image(s) + driving audio → lip-synced video (skips audio VAE decode, reaching `26.25 fps` on 4-GPU and `34.95 fps` on 8-GPU).
+- **`RefA2VA`**: Reference image(s) + voice reference audio + text prompt → voice-cloned joint video + audio.
+
+---
+
+## 3. Single-GPU (`1× RTX 5090`) Continuous `5s–60s` Output
+
+Run `rh-infinite generate --engine realita --gpus 1` directly on a single 32 GiB GPU (no model server required):
+
+```bash
+# 15s 768x1344 portrait output (82.64s E2E, 28.96 GiB constant VRAM)
+CUDA_VISIBLE_DEVICES=0 rh-infinite generate \
+  --engine realita --gpus 1 \
+  --duration 15 --res 768x1344 --mode refa2va \
+  --ref-image examples/assets/chloe_neon_en_768x1344.jpg \
+  --ref-audio examples/assets/chloe_en.wav \
+  --prompt "A charismatic host smiles warmly on a rainy neon street and greets viewers" \
+  --out ./outputs/realita_15s_768p.mp4
+
+# 60s 544x960 fast talking-head output (137.37s = 2.29 min E2E, 10.40 fps E2E!)
+CUDA_VISIBLE_DEVICES=0 rh-infinite generate \
+  --engine realita --gpus 1 \
+  --duration 60 --res 544x960 --mode ref2va \
+  --ref-image examples/assets/xiaoman_beach_9x16.jpg \
+  --prompt "A relaxed beachside vlog host shares stories with warm natural gestures" \
+  --out ./outputs/realita_60s_544p.mp4
+```
+
+### Multi-Reference Adaptive Budgeter (Critical for 1-GPU & 4/8-GPU)
+
+On a single 32 GiB GPU, Realita's resident `deco_compact` KV cache hits a hard ceiling at `10,752` tokens. Without adaptive reference resolution budgeting, adding even a **2nd reference image** pushes total tokens to `11,808 > 10,752` and overflows single-GPU compact KV.
+
+With the built-in **Adaptive Reference Budgeter** enabled (default when `n_refs >= 2`):
+- **1-GPU (`768×1344`)**: Smoothly runs **`1` to `6` reference images** at **`6.05–6.25 fps`** (`28.95–28.97 GiB` VRAM); at `9` reference images, automatically falls back cleanly to CPU-streamed layer execution (`14.91 GiB` VRAM) without crashing.
+- **4-GPU (`768×1344`, 9-Img)**: Cuts DiT latency by **`-143.6 ms/chunk`** (`584.1 ms` vs. `727.7 ms`), lifting throughput **`+19.2%`** (`22.75 fps` vs. `19.08 fps`) and saving **`-2.54 GiB/GPU`**.
+- **8-GPU (`768×1344`, 9-Img @ 500 W)**: Adds only **`+3.4 ms/chunk` (`+0.8%`)** over 1-Ref, sustaining **`32.62 fps`**.
+
+---
+
+## 4. Why 1-Pass (`b4_4fwd + deco_compact`) Beats 2-Pass on Causal KV Models
+
+A common question is whether `RH-H3 Infinite`'s `2+2` / `3+3` LBH-2D two-pass upscaling also speeds up `SenseNova-Realita`. Controlled ablations across 29 single-GPU videos prove **1-Pass is strictly superior for causal KV-cache forcing models**:
+
+1. **Dual-Resolution KV Cache Memory Wall (`44.8 GiB > 32 GiB` OOM)**: Unlike stateless bidirectional `RH-H3 Infinite` (`0.00 GiB` extra KV), causal `Realita` maintains a 50-layer persistent spatial-RoPE KV cache (`15.9 GiB` at 768p). Running Pass-1 (`512×896`) and Pass-2 (`768×1344`) simultaneously requires two orthogonal spatial-RoPE KV caches (`15.9 + 15.9 + 13.0 ≈ 44.8 GiB`), exceeding 32 GiB VRAM and forcing costly cache swaps or recomputation.
+2. **End-to-End Speed & Quality Regression (`+17.8%–+28.7%` Slower)**: Across all four Suite 7 benchmark prompts (`h3-0014`, `h3-0020`, `h3-0211`, `h3-0158`), `Realita 2-Pass 4+2` ran **`+17.8%` to `+28.7%` slower** than `Realita 1-Pass b4` (`52.1–56.8 s` vs. `44.0–46.3 s`), degraded temporal stability (`T-L1` jumped from `10.22 → 12.13` and `13.01 → 16.24`), and introduced high-frequency oversharpening ringing (`Lap = 220.9` on `h3-0014`).
+3. **Why `1-Pass NVFP4 + b4_4fwd + deco_compact` Wins**:
+   - `deco_compact` trims effective 768p KV length by **`-55.5%`** (`12,708 → 5,220`), saving `3.75 GiB/GPU` and accelerating DiT `+17.7%`.
+   - `b4_4fwd` reuses the final clean denoised state directly for KV writeback, cutting DiT latency another **`-22.5%`**.
+   - Together with `NVFP4 15-tile` VAE (`-43.4%` decode time), 1-Pass lifts 4-GPU throughput by **`+71.6%`** (`14.61 → 25.07 fps`) with clean stereo audio (`StCr = 0.873–0.960`, ensured by per-chunk `unpack_audio_tokens` before concatenation).

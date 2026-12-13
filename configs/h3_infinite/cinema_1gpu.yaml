@@ -1,0 +1,28 @@
+# RH-H3 Infinite — Single-GPU Seam-Zero Two-Pass Cinema Configuration (1x RTX 5090 / 24-32 GB)
+# Supports 2+2 / 3+3 / 4+4 tiers + Pure-PyTorch LBH-2D Upscaler (up to true 1080p 1056x1920)
+# and MasterDirector v4.1 (9+3 multimodal orchestration + Cross-CUT 2-Ref closed-loop).
+
+engine:
+  backend: "h3"
+  gpus: 1
+  mode: "cinema_1gpu"
+  quality_tier: "3+3"         # "2+2" (fast) | "3+3" (balanced, 1080p capable) | "4+4" (hero)
+  width: 768
+  height: 1344
+  latent_frames: 37
+  seed: 1000
+
+single_gpu:
+  use_nvfp4_rht16: true
+  use_curve_adaln: true
+  pinned_swap: true
+  seam_zero_fix_ab: true
+  use_lbh_upscaler_2d: true
+  max_ref_images: 9
+  max_ref_videos: 3
+  max_ref_audios: 3
+
+cinema:
+  enable_vlm_guard: false     # Set true when H3_LLM_API_KEY is configured for VLM QA checks
+  enable_best_of_2: false
+  bgm_policy: "auto"

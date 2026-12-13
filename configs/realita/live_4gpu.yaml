@@ -1,0 +1,27 @@
+# SenseNova-Realita SM120 — 4-GPU Real-Time Live Configuration (TP4xCP1 + 4-GPU CUDA-Graph VAE)
+# Verified on 4x RTX 5090 (sm_120): 768x1344 25.1-26.3 fps (RTF 0.914-0.957), TTFF_warm 729-758 ms.
+
+engine:
+  backend: "realita"
+  gpus: 4
+  topology: "tp4_cp1"
+  tp_size: 4
+  cp_size: 1
+  mode: "ref2va"              # "ref2va" | "refa2v" | "refa2va"
+  width: 768
+  height: 1344
+  fps: 24
+  host: "chloe_neon_en_female"
+  pace_realtime: true
+  seed: 88000
+
+realita:
+  schedule: "b4_4fwd"
+  attention_mode: "deco_compact"
+  vae_parallel_mode: "cuda_graph_4gpu"
+  max_ref_images: 6
+  nvfp4_quantized: true
+
+encoder:
+  video_codec: "h264_nvenc"
+  gpu_index: 0

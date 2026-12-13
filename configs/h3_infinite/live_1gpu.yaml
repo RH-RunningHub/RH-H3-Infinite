@@ -1,0 +1,24 @@
+# RH-H3 Infinite — 1-GPU Buffered Streaming Configuration (24-32 GB VRAM)
+# Honest telemetry mode: buffered_streaming (not <1.0 real-time on 1 GPU).
+# Uses Curve-AdaLN (74 MiB) + NVFP4-RHT16 (10.1 GiB) + Gen5 pinned swap + 1-GPU FP8 VAE.
+
+engine:
+  backend: "h3"
+  gpus: 1
+  topology: "single_gpu_buffered"
+  streaming_mode: "buffered_streaming"
+  profile: "640p_9x16_rt"
+  width: 640
+  height: 1152
+  latent_frames: 37
+  idle_latent_frames: 37
+  pace_realtime: false
+  lead_s: 0.0
+  idle_abort: false
+
+sparse_attn:
+  mode: "off"
+
+encoder:
+  video_codec: "h264_nvenc"
+  gpu_index: 0

@@ -1,0 +1,47 @@
+name: Bug Report
+description: Report a bug in RH-H3-Infinite (kernels, serve, H3 Infinite, SenseNova-Realita, or Demo Web Studio)
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - SM120 Kernels (kernels/build.sh)
+        - Unified Model Server (rh_infinite/serve)
+        - RH-H3 Infinite (Live 8/4/1 GPU or Single-GPU Cinema)
+        - SenseNova-Realita SM120 (Live 8/4 GPU or Single-GPU)
+        - Demo Web Studio / CLI
+        - Documentation / Packaging
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: Describe the bug
+      description: A clear and concise description of what happened vs. what you expected.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Exact CLI command or minimal script to reproduce the issue.
+      placeholder: |
+        rh-infinite cinema --backend 1gpu --tier 2+2 --storyboard examples/prompts/cinema_tiger.json --no-vlm-guard
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment (`rh-infinite doctor` output)
+      description: Paste the output of `rh-infinite doctor` and `nvidia-smi` (redact any secrets).
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error logs / traceback
+      render: text
