@@ -12,7 +12,7 @@
 
 <p><b>RH-H3 无限</b>（8/4/1× 5090 直播 + 单卡 <code>2+2 / 3+3 / 4+4</code> 无缝 <code>9+3</code> 影视） &nbsp;·&nbsp; <b>商汤 SenseNova-Realita</b>（4× 5090 <code>25–26 fps</code> / 8× 5090 <code>33–35 fps</code> 真 768p 实时直播 + 单卡 <code>5s–60s</code>）</p>
 
-<p align="center"><a href="https://opensource.org/licenses/Apache-2.0"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License: Apache-2.0" height="20" /></a>&nbsp;<a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.11%2B-3776AB.svg" alt="Python 3.11+" height="20" /></a>&nbsp;<a href="https://developer.nvidia.com/cuda-toolkit"><img src="https://img.shields.io/badge/RTX%205090-PCIe%20Gen5%20Switch-76B900.svg" alt="RTX 5090 PCIe Gen5 Switch" height="20" /></a>&nbsp;<a href="https://modelscope.cn/organization/RunningHubAI"><img src="https://img.shields.io/badge/ModelScope-%E6%A8%A1%E5%9E%8B%E5%BA%93-624AFF.svg" alt="ModelScope" height="20" /></a>&nbsp;<a href="https://huggingface.co/RunningHub-Official"><img src="https://img.shields.io/badge/%F0%9F%A4%97%20Hugging%20Face-Models-FFD21E.svg" alt="Hugging Face" height="20" /></a></p>
+<p align="center"><a href="https://opensource.org/licenses/Apache-2.0"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License: Apache-2.0" height="20" /></a>&nbsp;<a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.11%2B-3776AB.svg" alt="Python 3.11+" height="20" /></a>&nbsp;<a href="https://developer.nvidia.com/cuda-toolkit"><img src="https://img.shields.io/badge/RTX%205090-PCIe%20Gen5%20Switch-76B900.svg" alt="RTX 5090 PCIe Gen5 Switch" height="20" /></a>&nbsp;<a href="https://huggingface.co/RunningHub-Official/RH-H3-Infinite-Weights"><img src="https://img.shields.io/badge/%F0%9F%A4%97%20Hugging%20Face-%E6%A8%A1%E5%9E%8B%E6%9D%83%E9%87%8D-FFD21E.svg" alt="Hugging Face 模型权重" height="20" /></a>&nbsp;<a href="https://modelscope.cn/organization/RunningHubAI"><img src="https://img.shields.io/badge/ModelScope-%E6%A8%A1%E5%9E%8B%E5%BA%93-624AFF.svg" alt="ModelScope" height="20" /></a></p>
 
 <p>
   <a href="#效果展示">效果展示</a> ·
@@ -66,7 +66,7 @@
 ## 最新动态与硬件选型矩阵
 
 ### 最新动态
-- **[2026-12]** 重磅上线 **通用单文件 RTX 5090 NVFP4-RHT16 权重**（`rh_h3_infinite_exp4c_g080_nvfp4.safetensors` `11.67 GiB` 与 `sensenova_realita_v1_nvfp4.safetensors` `11.91 GiB`）：每引擎仅需一个拓扑无关 `.safetensors` 单文件即可通过精确 `[N//128, K//64, 512]` 分块切片原生通吃 **`1 / 4 / 8` 卡**，**零在线量化**、推理期**彻底免去 INT8c / LoRA / 135 GB BF16**——H3 单卡冷启动提速 **`6.3–6.7×`**（`17–18.1 s → 2.71 s`），H3 4 卡启动缩短 **`26.3 s`**（`73.0 s → 46.7 s`），H3 8 卡常驻服务启动缩短 **`~40 s`**（`89.9 s → 49.7 s`），并配套上线 `rh-infinite quantize` 一键导出命令。
+- **[2026-12]** 正式发布 **通用单文件 RTX 5090 NVFP4-RHT16 权重** 至 Hugging Face：**[RunningHub-Official/RH-H3-Infinite-Weights](https://huggingface.co/RunningHub-Official/RH-H3-Infinite-Weights)**（`rh_h3_infinite_exp4c_g080_nvfp4.safetensors` `11.67 GiB` 与 `sensenova_realita_v1_nvfp4.safetensors` `11.91 GiB`）。每引擎仅需一个拓扑无关 `.safetensors` 单文件即可通过精确 `[N//128, K//64, 512]` 分块切片原生通吃 **`1 / 4 / 8` 卡**，**零在线量化**、推理期**彻底免去 INT8c / LoRA / 135 GB BF16**——H3 单卡冷启动提速 **`6.3–6.7×`**（`17–18.1 s → 2.71 s`），H3 4 卡启动缩短 **`26.3 s`**（`73.0 s → 46.7 s`），H3 8 卡常驻服务启动缩短 **`~40 s`**（`89.9 s → 49.7 s`），并配套上线 `rh-infinite quantize` 一键导出命令。
 - **[2026-12]** 正式开源 **RH-H3-Infinite v1.0.0**（Apache-2.0）：统一 `rh_infinite` 单包 + **22 个全开源 RTX 5090 PCIe Switch 内核**（`NVFP4-RHT16`、CP2 稀疏 Ring DeCo-FP8、TP4/TP8 Qwen3-VL、Switch 感知 8 卡并行 VAE、OpenMP 时序去闪）、**RH-H3 无限**（`8/4/1 卡` 直播 + 单卡 `2+2/3+3/4+4` 无缝长视频 + 真 1080p + MasterDirector v4.1）、**商汤 SenseNova-Realita（RTX 5090）**（`4 卡 25–26 fps` / `8 卡 33–35 fps` 真 768p 实时直播 + 单卡 `5s–60s` 高速输出）、统一常驻模型服务层（`/dev/shm` 零拷贝 IPC）与双语 Demo Web Studio。
 
 ### 双引擎硬件选型矩阵（`RTX 5090 32 GiB`，双 PCIe Gen5 Switch — 无需 NVLink）
@@ -97,17 +97,19 @@
 
 底座模型权重 **不包含** 在本仓库中，须按各自上游模型协议单独下载（详见 [许可协议与第三方声明](#许可协议与第三方声明)）。下表环境变量与默认路径与 [`.env.example`](./.env.example) **严格 1:1 对齐**，国内用户推荐优先使用 **ModelScope 魔搭社区** 镜像。
 
-> **通用单文件 NVFP4 极简部署（双引擎总磁盘仅 ~85 GB！）**：仅需下载**两个通用单文件 NVFP4 权重**（`11.67 GiB` + `11.91 GiB`）、共享 **MiniMax-H3** VAE/Qwen3-VL 底座与 **LBH-2D** 上采样器即可同时运行两套引擎。单个 `.safetensors` 文件原生通吃 **`1 / 4 / 8` 卡**且零在线量化——**推理阶段完全不需要下载 20 GB INT8c、1.4 GB LoRA、旧版 6 文件 TP4 分片或 135 GB Realita BF16 权重！**
+> **官方 Hugging Face 权重仓库**：**[https://huggingface.co/RunningHub-Official/RH-H3-Infinite-Weights](https://huggingface.co/RunningHub-Official/RH-H3-Infinite-Weights)**
+>
+> **通用单文件 NVFP4 极简部署（双引擎总磁盘仅 ~85 GB！）**：仅需从上方仓库下载**两个通用单文件 NVFP4 权重**（`11.67 GiB` + `11.91 GiB`），并直接复用官方上游 **MiniMax-H3** 共享 VAE/Qwen3-VL 底座与 **LBH-2D** 上采样器即可同时运行两套引擎。单个 `.safetensors` 文件原生通吃 **`1 / 4 / 8` 张 RTX 5090** 且零在线量化——**推理阶段完全不需要下载 20 GB INT8c、1.4 GB LoRA、旧版 6 文件 TP4 分片或 135 GB Realita BF16 权重！**
 
-| 权重组件 | 作用、精度与实测体积 | `.env.example` 变量与默认路径 | ModelScope（国内优先） | Hugging Face（海外镜像） |
+| 权重组件 | 作用、精度与实测体积 | `.env.example` 变量与默认路径 | Hugging Face（已上线） | ModelScope |
 | :--- | :--- | :--- | :--- | :--- |
-| **★ RH-H3 无限单文件 NVFP4** | **通用 `1/4/8` 卡 NVFP4-RHT16**（已融合 `exp4c_g080` LoRA，`932` 张量，**`11.67 GiB`** / `12.53 GB`，SHA-256 `26f50280…`） | `H3_NVFP4_PATH`<br/>`./models/rh_h3_infinite_exp4c_g080_nvfp4.safetensors` | [RunningHub-Official/RH-H3-Infinite-Weights](https://modelscope.cn/models/RunningHub-Official/RH-H3-Infinite-Weights) | [RunningHub-Official/RH-H3-Infinite-Weights](https://huggingface.co/RunningHub-Official/RH-H3-Infinite-Weights) |
-| **★ 商汤 Realita 单文件 NVFP4** | **通用 `1/4/8` 卡 NVFP4-RHT16**（内置 `config.json` 与 `adaln_b4`/`std`，`844` 张量，**`11.91 GiB`** / `12.79 GB`，SHA-256 `fd7891f5…`） | `REALITA_NVFP4_PATH`<br/>`./models/sensenova_realita_v1_nvfp4.safetensors` | [RunningHub-Official/RH-H3-Infinite-Weights](https://modelscope.cn/models/RunningHub-Official/RH-H3-Infinite-Weights) | [RunningHub-Official/RH-H3-Infinite-Weights](https://huggingface.co/RunningHub-Official/RH-H3-Infinite-Weights) |
-| **MiniMax-H3 共享底座** | 双引擎共享 `vae/`、`audio_vae/`、`text_encoder/`（Qwen3-VL-32B）、`tokenizer/`、`processor/` | `H3_MODEL_DIR`<br/>`./models/MiniMax-H3` | [MiniMaxAI/MiniMax-H3](https://modelscope.cn/models/MiniMaxAI/MiniMax-H3) | [MiniMaxAI/MiniMax-H3](https://huggingface.co/MiniMaxAI/MiniMax-H3) |
-| **LBH-2D 潜空间上采样器** *（复用官方上游）* | 纯 PyTorch 2D 上采样权重（`minimax_h3_latent_upscaler_2d_conv_v1_fp16.safetensors`），用于无缝 `2+2 / 3+3 / 4+4` 与真 1080p | `H3_UPSCALER_PATH`<br/>`./models/lbh_upscaler_2d.safetensors` | [LBH-123-AI/Minimax_h3_latent_Upscaler](https://modelscope.cn/models/LBH-123-AI/Minimax_h3_latent_Upscaler) | [LBH-123-AI/Minimax_h3_latent_Upscaler](https://huggingface.co/LBH-123-AI/Minimax_h3_latent_Upscaler) |
+| **★ RH-H3 无限单文件 NVFP4** | **通用 `1/4/8` 卡 NVFP4-RHT16**（已融合 `exp4c_g080` LoRA，`932` 张量，**`11.67 GiB`** / `12.53 GB`，SHA-256 `26f50280…`） | `H3_NVFP4_PATH`<br/>`./models/rh_h3_infinite_exp4c_g080_nvfp4.safetensors` | [RunningHub-Official/RH-H3-Infinite-Weights](https://huggingface.co/RunningHub-Official/RH-H3-Infinite-Weights)（[单文件直链](https://huggingface.co/RunningHub-Official/RH-H3-Infinite-Weights/blob/main/rh_h3_infinite_exp4c_g080_nvfp4.safetensors)） | *即将同步镜像* |
+| **★ 商汤 Realita 单文件 NVFP4** | **通用 `1/4/8` 卡 NVFP4-RHT16**（内置 `config.json` 与 `adaln_b4`/`std`，`844` 张量，**`11.91 GiB`** / `12.79 GB`，SHA-256 `fd7891f5…`） | `REALITA_NVFP4_PATH`<br/>`./models/sensenova_realita_v1_nvfp4.safetensors` | [RunningHub-Official/RH-H3-Infinite-Weights](https://huggingface.co/RunningHub-Official/RH-H3-Infinite-Weights)（[单文件直链](https://huggingface.co/RunningHub-Official/RH-H3-Infinite-Weights/blob/main/sensenova_realita_v1_nvfp4.safetensors)） | *即将同步镜像* |
+| **MiniMax-H3 共享底座** *（复用官方上游）* | 双引擎共享 `vae/`、`audio_vae/`、`text_encoder/`（Qwen3-VL-32B）、`tokenizer/`、`processor/`（`download --target h3` 自动跳过 60+ GB BF16 DiT） | `H3_MODEL_DIR`<br/>`./models/MiniMax-H3` | [MiniMaxAI/MiniMax-H3](https://huggingface.co/MiniMaxAI/MiniMax-H3) | [MiniMaxAI/MiniMax-H3](https://modelscope.cn/models/MiniMaxAI/MiniMax-H3) |
+| **LBH-2D 潜空间上采样器** *（复用官方上游）* | 纯 PyTorch 2D 上采样权重（`minimax_h3_latent_upscaler_2d_conv_v1_fp16.safetensors`），用于无缝 `2+2 / 3+3 / 4+4` 与真 1080p | `H3_UPSCALER_PATH`<br/>`./models/lbh_upscaler_2d.safetensors` | [LBH-123-AI/Minimax_h3_latent_Upscaler](https://huggingface.co/LBH-123-AI/Minimax_h3_latent_Upscaler) | [LBH-123-AI/Minimax_h3_latent_Upscaler](https://modelscope.cn/models/LBH-123-AI/Minimax_h3_latent_Upscaler) |
 | **Realita Qwen3-VL PP4 NVFP4** *（可选）* | 预量化 4 卡 Qwen3-VL 编码器，用于超低延迟 Realita 直播（留空则自动回退 `H3_MODEL_DIR/text_encoder`） | `REALITA_QWEN_NVFP4_DIR`<br/>*（可选）* | 运行 `python -m rh_infinite.realita.core.quantize qwen-pp4` 生成 | 运行 `python -m rh_infinite.realita.core.quantize qwen-pp4` 生成 |
-| **入门与 7 主播素材包** | 仓库内置 Chloe EN 与小满 ZH 入门素材（[`examples/assets/`](./examples/assets/)，总计 `< 1 MB`）；完整 7 主播高清包按需下载 | `examples/assets/` *（已内置）* | [RunningHubAI/rh-h3-infinite-assets](https://modelscope.cn/datasets/RunningHubAI/RH-H3-Infinite-Assets) | [RunningHubAI/rh-h3-infinite-assets](https://huggingface.co/datasets/RunningHub-Official/RH-H3-Infinite-Assets) |
-| *旧版 / 仅导出用原始权重* *（可选）* | `H3_INT8C_DIR`、`H3_LORA_PATH`、`REALITA_MODEL_DIR`（`sensenova/SenseNova-Realita-V1.0`）、`REALITA_NVFP4_DIR`——**推理无需配置**；仅自导出 `rh-infinite quantize` 时按需下载 | `.env` 留空即可 | [MiniMax-H3-INT8c](https://modelscope.cn/models/RunningHubAI/rh-minimax-h3-hybrid-unet) · [exp4c_g080](https://modelscope.cn/models/RunningHubAI/rh-h3-infinite-exp4c-g080) · [Realita V1.0](https://modelscope.cn/models/SenseTime/SenseNova-Realita-V1.0) | [MiniMax-H3-INT8c](https://huggingface.co/RunningHub-Official/rh-minimax-h3-hybrid-fl2va-ref2va-b25-49-int8-r-unet) · [exp4c_g080](https://huggingface.co/RunningHub-Official/rh-h3-infinite-exp4c-g080) · [Realita V1.0](https://huggingface.co/sensenova/SenseNova-Realita-V1.0) |
+| **入门主播素材** | 仓库已内置 Chloe EN 与小满 ZH 入门素材（[`examples/assets/`](./examples/assets/)，总计 `< 1 MB`，开箱即跑） | `examples/assets/` *（已内置）* | 已随代码仓内置 | 已随代码仓内置 |
+| *仅自导出用上游 BF16* *（可选）* | `REALITA_MODEL_DIR`（`sensenova/SenseNova-Realita-V1.0`）——**推理无需配置**；仅自导出 `rh-infinite quantize` 时按需下载 | `.env` 留空即可 | [sensenova/SenseNova-Realita-V1.0](https://huggingface.co/sensenova/SenseNova-Realita-V1.0) | [SenseTime/SenseNova-Realita-V1.0](https://modelscope.cn/models/SenseTime/SenseNova-Realita-V1.0) |
 
 <details>
 <summary><b>ModelScope（魔搭）优先下载命令与 <code>rh-infinite quantize</code> 单文件自导出命令</b></summary>
@@ -157,9 +159,9 @@ cp .env.example .env
 # 第 2 步：一次性编译全部 22 个 RTX 5090 内核（约 10 秒，全动态几何——换分辨率/主播永不重编！）
 CUDA_HOME=/usr/local/cuda-13.0 CUDA_ARCH=sm_120 make kernels
 
-# 第 3 步：下载通用单文件 NVFP4 权重 + 共享 VAE/Qwen + LBH-2D（海外可换 `--source hf`）
-rh-infinite download --target h3-fp4 --source modelscope
-rh-infinite download --target realita-fp4 --source modelscope
+# 第 3 步：下载通用单文件 NVFP4 权重（HF 已上线）+ 共享 VAE/Qwen 与 LBH-2D（支持魔搭镜像）
+rh-infinite download --target h3-fp4 --source hf
+rh-infinite download --target realita-fp4 --source hf
 rh-infinite download --target h3 --source modelscope
 rh-infinite download --target upscaler --source modelscope
 
