@@ -149,6 +149,8 @@ def test_doctor_and_download_dry_run_on_cpu(capsys: pytest.CaptureFixture[str]) 
     rc_dl = main(["download", "--target", "all", "--source", "hf", "--dry-run"])
     assert rc_dl == 0
     out_dl = capsys.readouterr().out
-    assert "MiniMaxAI/MiniMax-H3" in out_dl and "SenseTime/SenseNova-Realita-V1.0" in out_dl
+    assert "MiniMaxAI/MiniMax-H3" in out_dl and "sensenova/SenseNova-Realita-V1.0" in out_dl
+    assert "RunningHub-Official/RH-H3-Infinite-Weights" in out_dl
+    assert "LBH-123-AI/Minimax_h3_latent_Upscaler" in out_dl
     assert "rh_h3_infinite_exp4c_g080_nvfp4.safetensors" in out_dl
     assert "sensenova_realita_v1_nvfp4.safetensors" in out_dl

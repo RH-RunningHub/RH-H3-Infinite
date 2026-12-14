@@ -73,51 +73,65 @@ REALITA_KERNEL_LIBS: tuple[str, ...] = (
 ALL_KERNEL_LIBS: tuple[str, ...] = H3_KERNEL_LIBS + REALITA_KERNEL_LIBS
 
 # Dual-mirror Model Zoo catalog matching `.env.example` 1:1
-DOWNLOAD_CATALOG: dict[str, dict[str, str]] = {
+DOWNLOAD_CATALOG: dict[str, dict[str, Any]] = {
     "h3-fp4": {
         "env_var": "H3_NVFP4_PATH",
         "default_rel": "models/rh_h3_infinite_exp4c_g080_nvfp4.safetensors",
         "filename": "rh_h3_infinite_exp4c_g080_nvfp4.safetensors",
-        "hf_repo": "RunningHubAI/RH-H3-Infinite-Weights",
-        "ms_repo": "RunningHubAI/RH-H3-Infinite-Weights",
-        "description": "Universal single-file RH-H3 Infinite NVFP4-RHT16 checkpoint (1/4/8-GPU, LoRA merged, zero INT8c/LoRA needed)",
+        "hf_repo": "RunningHub-Official/RH-H3-Infinite-Weights",
+        "ms_repo": "RunningHub-Official/RH-H3-Infinite-Weights",
+        "description": "Universal single-file RH-H3 Infinite NVFP4-RHT16 checkpoint (1/4/8x RTX 5090, LoRA merged, zero INT8c/LoRA needed)",
     },
     "realita-fp4": {
         "env_var": "REALITA_NVFP4_PATH",
         "default_rel": "models/sensenova_realita_v1_nvfp4.safetensors",
         "filename": "sensenova_realita_v1_nvfp4.safetensors",
-        "hf_repo": "RunningHubAI/RH-H3-Infinite-Weights",
-        "ms_repo": "RunningHubAI/RH-H3-Infinite-Weights",
-        "description": "Universal single-file SenseNova-Realita SM120 NVFP4-RHT16 checkpoint (1/4/8-GPU, embedded AdaLN, zero BF16 needed)",
+        "hf_repo": "RunningHub-Official/RH-H3-Infinite-Weights",
+        "ms_repo": "RunningHub-Official/RH-H3-Infinite-Weights",
+        "description": "Universal single-file SenseNova-Realita NVFP4-RHT16 checkpoint (1/4/8x RTX 5090, embedded AdaLN, zero BF16 needed)",
     },
     "h3": {
         "env_var": "H3_MODEL_DIR",
         "default_rel": "models/MiniMax-H3",
         "hf_repo": "MiniMaxAI/MiniMax-H3",
         "ms_repo": "MiniMaxAI/MiniMax-H3",
-        "description": "MiniMax-H3 shared multimodal backbone (Video/Audio VAEs + Qwen3-VL text encoder + tokenizer/processor)",
+        "allow_patterns": [
+            "vae/*",
+            "audio_vae/*",
+            "text_encoder/*",
+            "tokenizer/*",
+            "processor/*",
+            "scheduler/*",
+            "audio_scheduler/*",
+            "transformer/config.json",
+            "model_index.json",
+            "modular_model_index.json",
+            "configuration.json",
+            "LICENSE",
+        ],
+        "description": "MiniMax-H3 shared VAE / Audio-VAE / Qwen3-VL backbone (skips unused 60+ GB BF16 DiT shards)",
     },
     "realita": {
         "env_var": "REALITA_MODEL_DIR",
         "default_rel": "models/SenseNova-Realita",
-        "hf_repo": "SenseTime/SenseNova-Realita-V1.0",
+        "hf_repo": "sensenova/SenseNova-Realita-V1.0",
         "ms_repo": "SenseTime/SenseNova-Realita-V1.0",
         "description": "Optional export-only SenseNova-Realita V1.0 BF16 source (export single-file NVFP4 via `rh-infinite quantize --engine realita`)",
     },
     "upscaler": {
         "env_var": "H3_UPSCALER_PATH",
         "default_rel": "models/lbh_upscaler_2d.safetensors",
-        "filename": "MiniMax_H3_Latent_Upscaler_2D_Conv_v1.safetensors",
-        "hf_repo": "RunningHubAI/RH-H3-Infinite-Weights",
-        "ms_repo": "RunningHubAI/RH-H3-Infinite-Weights",
-        "description": "LBH-2D pure-PyTorch spatial latent upscaler for Seam-Zero 2+2 / 3+3 / 4+4 & direct 1080p",
+        "filename": "minimax_h3_latent_upscaler_2d_conv_v1/minimax_h3_latent_upscaler_2d_conv_v1_fp16.safetensors",
+        "hf_repo": "LBH-123-AI/Minimax_h3_latent_Upscaler",
+        "ms_repo": "LBH-123-AI/Minimax_h3_latent_Upscaler",
+        "description": "Official upstream LBH-2D spatial latent upscaler for Seam-Zero 2+2 / 3+3 / 4+4 & direct 1080p",
     },
     "assets": {
         "env_var": "H3_ASSETS_ROOT",
         "default_rel": "examples/assets",
-        "hf_repo": "RunningHubAI/RH-H3-Infinite-Assets",
-        "ms_repo": "RunningHubAI/RH-H3-Infinite-Assets",
-        "description": "Optional multi-host portrait & voice asset packs (Kai, Marcus, Leo, Mika, Nightmarket)",
+        "hf_repo": "RunningHub-Official/RH-H3-Infinite-Assets",
+        "ms_repo": "RunningHub-Official/RH-H3-Infinite-Assets",
+        "description": "Optional multi-host portrait & voice asset packs (Chloe & Xiaoman are already bundled)",
     },
 }
 
@@ -865,7 +879,7 @@ def _cmd_download(args: argparse.Namespace) -> int:
         else:
             target_dir = dst
             target_dir.mkdir(parents=True, exist_ok=True)
-            allow_patterns = None
+            allow_patterns = list(spec["allow_patterns"]) if spec.get("allow_patterns") else None
 
         if source == "hf":
             try:
@@ -897,6 +911,12 @@ def _cmd_download(args: argparse.Namespace) -> int:
                     file=sys.stderr,
                 )
                 return 1
+
+        if filename and dst.suffix == ".safetensors":
+            fetched = target_dir / filename
+            if fetched.is_file() and fetched.resolve() != dst.resolve():
+                shutil.copy2(fetched, dst)
+                print(f"[download] Materialized {dst} from {fetched}", flush=True)
     return 0
 
 
