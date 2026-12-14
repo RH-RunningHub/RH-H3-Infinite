@@ -67,14 +67,19 @@ rh-infinite web --engine h3 --host 0.0.0.0 --port 8000
 
 ### 2.2 Direct 4-GPU (`TP4×CP1`) & 1-GPU (`Buffered Streaming`) Modes
 
+4-GPU and 1-GPU H3 live modes run directly in-process (no separate `serve` daemon needed):
+
 ```bash
-# 4-GPU Single-Switch TP4xCP1 live (GPUs 0-3)
-CUDA_VISIBLE_DEVICES=0,1,2,3 rh-infinite serve --engine h3 --gpus 4 --port 7870
-rh-infinite live --engine h3 --gpus 4 --host-id xiaoman_beach_9x16 --profile 640p_9x16_rt
+# 4-GPU Single-Switch TP4xCP1 live (GPUs 0-3, writes directly to ./outputs/live_studio)
+CUDA_VISIBLE_DEVICES=0,1,2,3 rh-infinite live --engine h3 --gpus 4 \
+  --host-id xiaoman_beach_9x16 --profile 768p_9x16_rt
 
 # 1-GPU Buffered Streaming (24-32 GiB GPU, bounded <= 21.6 GiB VRAM)
 CUDA_VISIBLE_DEVICES=0 rh-infinite live --engine h3 --gpus 1 \
   --host-id chloe_neon_en_female --profile 640p_9x16_rt
+
+# Optional Terminal 2: attach Bilingual Demo Web Studio (-> http://localhost:8000)
+rh-infinite web --engine h3 --host 0.0.0.0 --port 8000
 ```
 
 ### 2.3 Multi-Sink Broadcast Egress (OBS / RTMP / RTMPS / SRT / HLS / MP4)

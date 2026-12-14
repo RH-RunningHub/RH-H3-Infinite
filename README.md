@@ -4,26 +4,30 @@
 
 <div align="center">
 
+<p align="center">
+  <a href="https://www.runninghub.ai">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/runninghub_logo_dark.svg" />
+      <source media="(prefers-color-scheme: light)" srcset="./docs/assets/runninghub_logo_light.svg" />
+      <img alt="RunningHub" src="./docs/assets/runninghub_logo_light.svg" width="240" height="42" />
+    </picture>
+  </a>
+</p>
+
 <h1>RH-H3-Infinite</h1>
 
 <p><b>Unified NVIDIA Blackwell (SM120) Dual-Engine Platform for Real-Time Interactive Audio-Video Livestreaming &amp; Unbounded Single-GPU Long-Video Cinema</b></p>
 
 <p><b>RH-H3 Infinite</b> (8/4/1-GPU Live &amp; 1-GPU <code>2+2 / 3+3 / 4+4</code> Seam-Zero <code>9+3</code> Cinema) &nbsp;·&nbsp; <b>SenseNova-Realita SM120</b> (4-GPU <code>25–26 fps</code> &amp; 8-GPU <code>33–35 fps</code> True 768p Live + 1-GPU <code>5s–60s</code>)</p>
 
-<p>
-  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License: Apache-2.0"></a>
-  <img src="https://img.shields.io/badge/Python-3.11%2B-3776AB.svg" alt="Python 3.11+">
-  <img src="https://img.shields.io/badge/CUDA-13.0%20%7C%20SM120-76B900.svg" alt="CUDA 13.0 SM120">
-  <a href="https://huggingface.co/RunningHubAI"><img src="https://img.shields.io/badge/%F0%9F%A4%97%20Hugging%20Face-Models-FFD21E.svg" alt="Hugging Face"></a>
-  <a href="https://modelscope.cn/organization/RunningHubAI"><img src="https://img.shields.io/badge/ModelScope-Models-624AFF.svg" alt="ModelScope"></a>
-</p>
+<p align="center"><a href="./LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License: Apache-2.0" height="20" /></a>&nbsp;<a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.11%2B-3776AB.svg" alt="Python 3.11+" height="20" /></a>&nbsp;<a href="https://developer.nvidia.com/cuda-toolkit"><img src="https://img.shields.io/badge/CUDA-13.0%20%7C%20SM120-76B900.svg" alt="CUDA 13.0 SM120" height="20" /></a>&nbsp;<a href="https://huggingface.co/RunningHubAI"><img src="https://img.shields.io/badge/%F0%9F%A4%97%20Hugging%20Face-Models-FFD21E.svg" alt="Hugging Face" height="20" /></a>&nbsp;<a href="https://modelscope.cn/organization/RunningHubAI"><img src="https://img.shields.io/badge/ModelScope-Models-624AFF.svg" alt="ModelScope" height="20" /></a></p>
 
 <p>
   <a href="#visual-showcase">Showcase</a> ·
   <a href="#news--hardware-to-engine-selection-matrix">Engine Matrix</a> ·
   <a href="#architecture">Architecture</a> ·
   <a href="#model-zoo--downloads">Model Zoo</a> ·
-  <a href="#quick-start">Quick Start</a> ·
+  <a href="#quick-start--how-to-run">Quick Start &amp; Run</a> ·
   <a href="#verified-benchmarks">Benchmarks</a> ·
   <a href="./docs/api_reference.md">API Docs</a>
 </p>
@@ -147,7 +151,7 @@ Base model weights are **not** bundled in this repository and remain under their
 | **★ RH-H3 Infinite Single-File NVFP4** | **Universal `1/4/8`-GPU NVFP4-RHT16** (`exp4c_g080` LoRA merged, `932` tensors, **`11.67 GiB`** / `12.53 GB`, SHA-256 `26f50280…`) | `H3_NVFP4_PATH`<br/>`./models/rh_h3_infinite_exp4c_g080_nvfp4.safetensors` | [RunningHubAI/RH-H3-Infinite-Weights](https://huggingface.co/RunningHubAI/RH-H3-Infinite-Weights) | [RunningHubAI/RH-H3-Infinite-Weights](https://modelscope.cn/models/RunningHubAI/RH-H3-Infinite-Weights) |
 | **★ SenseNova-Realita Single-File NVFP4** | **Universal `1/4/8`-GPU NVFP4-RHT16** (embedded `config.json` + `adaln_b4`/`std`, `844` tensors, **`11.91 GiB`** / `12.79 GB`, SHA-256 `fd7891f5…`) | `REALITA_NVFP4_PATH`<br/>`./models/sensenova_realita_v1_nvfp4.safetensors` | [RunningHubAI/RH-H3-Infinite-Weights](https://huggingface.co/RunningHubAI/RH-H3-Infinite-Weights) | [RunningHubAI/RH-H3-Infinite-Weights](https://modelscope.cn/models/RunningHubAI/RH-H3-Infinite-Weights) |
 | **MiniMax-H3 Shared Backbone** | Shared `vae/`, `audio_vae/`, `text_encoder/` (Qwen3-VL-32B), `tokenizer/`, `processor/` (used by both engines) | `H3_MODEL_DIR`<br/>`./models/MiniMax-H3` | [MiniMaxAI/MiniMax-H3](https://huggingface.co/MiniMaxAI/MiniMax-H3) | [MiniMaxAI/MiniMax-H3](https://modelscope.cn/models/MiniMaxAI/MiniMax-H3) |
-| **LBH-2D Upscaler** | Pure-PyTorch 2D spatial latent upscaler for Seam-Zero `2+2`/`3+3`/`4+4` &amp; direct 1080p | `H3_UPSCALER_PATH`<br/>`./models/lbh_upscaler_2d.safetensors` | [RunningHubAI/rh-h3-lbh-2d-upscaler](https://huggingface.co/RunningHubAI/rh-h3-lbh-2d-upscaler) | [RunningHubAI/rh-h3-lbh-2d-upscaler](https://modelscope.cn/models/RunningHubAI/rh-h3-lbh-2d-upscaler) |
+| **LBH-2D Upscaler** | Pure-PyTorch 2D spatial latent upscaler for Seam-Zero `2+2`/`3+3`/`4+4` &amp; direct 1080p | `H3_UPSCALER_PATH`<br/>`./models/lbh_upscaler_2d.safetensors` | [RunningHubAI/RH-H3-Infinite-Weights](https://huggingface.co/RunningHubAI/RH-H3-Infinite-Weights) | [RunningHubAI/RH-H3-Infinite-Weights](https://modelscope.cn/models/RunningHubAI/RH-H3-Infinite-Weights) |
 | **Realita Qwen3-VL PP4 NVFP4** *(optional)* | Pre-quantized 4-GPU Qwen3-VL shards for ultra-low-latency Realita Live (leave unset to fall back to `H3_MODEL_DIR/text_encoder`) | `REALITA_QWEN_NVFP4_DIR`<br/>*(optional)* | Generated via `python -m rh_infinite.realita.core.quantize qwen-pp4` | Generated via `python -m rh_infinite.realita.core.quantize qwen-pp4` |
 | **Starter &amp; 7-Host Assets** | Chloe EN + Xiaoman ZH starter assets bundled in [`examples/assets/`](./examples/assets/) (`< 1 MB`); full 7-host studio pack optional | `examples/assets/` *(bundled)* | [RunningHubAI/rh-h3-infinite-assets](https://huggingface.co/datasets/RunningHubAI/RH-H3-Infinite-Assets) | [RunningHubAI/rh-h3-infinite-assets](https://modelscope.cn/datasets/RunningHubAI/RH-H3-Infinite-Assets) |
 | *Legacy / Export-Only Sources* *(optional)* | `H3_INT8C_DIR`, `H3_LORA_PATH`, `REALITA_MODEL_DIR` (`SenseTime/SenseNova-Realita-V1.0`), `REALITA_NVFP4_DIR` — **NOT needed at inference**; only needed to re-export via `rh-infinite quantize` | Leave blank in `.env` | [MiniMax-H3-INT8c](https://huggingface.co/RunningHubAI/rh-minimax-h3-hybrid-fl2va-ref2va-b25-49-int8-r-unet) · [exp4c_g080](https://huggingface.co/RunningHubAI/rh-h3-infinite-exp4c-g080) · [Realita V1.0](https://huggingface.co/SenseTime/SenseNova-Realita-V1.0) | [MiniMax-H3-INT8c](https://modelscope.cn/models/RunningHubAI/rh-minimax-h3-hybrid-unet) · [exp4c_g080](https://modelscope.cn/models/RunningHubAI/rh-h3-infinite-exp4c-g080) · [Realita V1.0](https://modelscope.cn/models/SenseTime/SenseNova-Realita-V1.0) |
@@ -180,68 +184,139 @@ rh-infinite quantize --engine realita \
 
 ---
 
-## Quick Start
+## Quick Start & How to Run
 
 ### Prerequisites
-- **Hardware**: `1× NVIDIA RTX 5090` (32 GiB, Blackwell `sm_120`) for offline Cinema / single-GPU output; `4×` or `8× RTX 5090` on a **PCIe Gen5 Switch** topology (PCIe ACS disabled — see [docs/h3_live_and_cinema.md](./docs/h3_live_and_cinema.md)) for true 768p real-time live streaming.
+- **Hardware**: `1× NVIDIA RTX 5090` (32 GiB, Blackwell `sm_120`) for single-GPU Cinema / `5s–60s` output; `4×` or `8× RTX 5090` on a **PCIe Gen5 Switch** node (PCIe ACS disabled — see [docs/h3_live_and_cinema.md](./docs/h3_live_and_cinema.md)) for true 768p real-time live streaming.
 - **Software**: Linux x86_64, **CUDA Toolkit 13.0+** (`nvcc` with `-arch=sm_120`), Python **3.11+**, `g++` (C++17 + OpenMP), and `ffmpeg` (`h264_nvenc`, `aac`, `flv`, `mpegts`).
 
-### Step 1: Install PyTorch (`+cu130`), Pinned `diffusers`, and `rh-h3-infinite`
+### 1. Install, Build Kernels & Download Single-File Weights (One-Time Setup)
 
 ```bash
+# Step 1: Clone & install PyTorch (+cu130), pinned diffusers, and rh-h3-infinite
 git clone https://github.com/RunningHubAI/RH-H3-Infinite.git
 cd RH-H3-Infinite
-
-# 1. PyTorch with CUDA 13.0 (tested on torch==2.14.1+cu130)
 pip install "torch>=2.10.0" "torchvision" --index-url https://download.pytorch.org/whl/cu130
-
-# 2. Pinned MiniMax-H3-enabled diffusers (verified standard PyPI wheel)
 pip install "diffusers==0.42.0"
-
-# 3. Editable install with Blackwell SM120 + SenseNova-Realita extras
 pip install -e ".[blackwell,realita]"
-
-# 4. Configure single-file NVFP4 paths (`H3_NVFP4_PATH`, `REALITA_NVFP4_PATH`) & optional LLM credentials
 cp .env.example .env
-```
 
-### Step 2: Compile All 22 Blackwell SM120 Kernels (Once per Machine) & Run `doctor`
-
-```bash
+# Step 2: Compile all 22 SM120 kernels once (~10 s, dynamic geometry — never recompile!)
 CUDA_HOME=/usr/local/cuda-13.0 CUDA_ARCH=sm_120 make kernels
+
+# Step 3: Download universal single-file NVFP4 checkpoints + shared VAE/Qwen + LBH-2D
+#         (Use `--source modelscope` inside Mainland China)
+rh-infinite download --target h3-fp4 --source hf
+rh-infinite download --target realita-fp4 --source hf
+rh-infinite download --target h3 --source hf
+rh-infinite download --target upscaler --source hf
+
+# Step 4: Verify GPUs, 22 .so kernels, and single-file FP4 weights
 rh-infinite doctor --strict
 ```
 
-> All 22 `.so` libraries (`19` H3 + `3` Realita/Qwen-TP4) compile into `./build/` in `~10 s` and accept dynamic runtime geometry — **never recompile when switching resolution, aspect ratio, host, or references**.
+### 2. Quick Launch Cheat Sheet (Pick by GPU & Task)
 
-### Step 3: Run Either Engine in One Command
+| Hardware | Goal | Command |
+| :---: | :--- | :--- |
+| **`1× 5090`** | **H3 Cinema Smoke** *(zero API key, `2+2`)* | `CUDA_VISIBLE_DEVICES=0 rh-infinite cinema --backend 1gpu --tier 2+2 --storyboard examples/prompts/cinema_tiger.json --no-vlm-guard` |
+| **`1× 5090`** | **H3 One-Prompt Cinema** *(`2+2 / 3+3 / 4+4`)* | `CUDA_VISIBLE_DEVICES=0 rh-infinite cinema --backend 1gpu --tier 4+4 --prompt "Your story..." --duration 15 --aspect 768p_9x16` |
+| **`1× 5090`** | **Realita `5s–60s` Output** *(1-line demo)* | `CUDA_VISIBLE_DEVICES=0 rh-infinite generate --engine realita --duration 15 --res 768x1344` |
+| **`4× 5090`** | **Realita True 768p Live** *(`25–26 fps`)* | `CUDA_VISIBLE_DEVICES=0,1,2,3 rh-infinite live --engine realita --gpus 4 --host-id chloe_neon_en_female --profile 768p_9x16_rt` |
+| **`8× 5090`** | **Realita High-FPS Live** *(`33–35 fps`)* | `rh-infinite live --engine realita --gpus 8 --host-id chloe_neon_en_female --profile 768p_9x16_rt` |
+| **`8× 5090`** | **H3 True 768p Live** *(`RTF 0.966`, decoupled)* | Terminal 1: `rh-infinite serve --engine h3 --gpus 8` · Terminal 2: `rh-infinite live --engine h3 --gpus 8` |
+| **Any GPU** | **Bilingual Demo Web Studio** *(`:8000`)* | `rh-infinite web --host 0.0.0.0 --port 8000` *(auto-attaches to live stream in `./outputs/live_studio`)* |
+
+---
+
+### 3. Run Recipes by Scenario
+
+#### A. RH-H3 Infinite — Single-GPU Output (`1× RTX 5090`: `2+2 / 3+3 / 4+4` & `5s–60s`)
 
 ```bash
-# 3A. RH-H3 Infinite — Zero-API-Key 1-GPU Seam-Zero Smoke Test (uses bundled storyboard JSON!)
+# 1. Zero-API-Key instant smoke test (uses bundled storyboard JSON, ~2.7 s cold load, <24 GiB VRAM)
 CUDA_VISIBLE_DEVICES=0 rh-infinite cinema \
   --backend 1gpu --tier 2+2 \
   --storyboard examples/prompts/cinema_tiger.json --no-vlm-guard \
   --out-dir ./outputs/tiger_smoke
 
-# 3B. SenseNova-Realita SM120 — 1-GPU Continuous Output (5s / 15s / 30s / 60s)
+# 2. One-Prompt Multi-Shot Cinema (set H3_LLM_API_KEY in `.env`; choose --tier 2+2 | 3+3 | 4+4)
+CUDA_VISIBLE_DEVICES=0 rh-infinite cinema \
+  --backend 1gpu --tier 4+4 \
+  --prompt "A lone traveler in a crimson cloak walks through a snowy bamboo forest beside a white tiger" \
+  --duration 15 --aspect 768p_9x16 \
+  --out-dir ./outputs/my_cinema
+
+# 3. Direct 1-Pass Continuous Rollout (5s / 15s / 30s / 60s, constant 21.6 GiB VRAM)
 CUDA_VISIBLE_DEVICES=0 rh-infinite generate \
-  --engine realita --gpus 1 --duration 15 --res 768x1344 --mode refa2va \
+  --engine h3 --duration 15 --res 768x1344 \
+  --ref-image examples/assets/chloe_neon_en_768x1344.jpg \
+  --ref-audio examples/assets/chloe_en.wav \
+  --prompt "A charismatic host smiles warmly on a rainy neon street" \
+  --out ./outputs/h3_15s.mp4
+```
+
+#### B. RH-H3 Infinite — Live Studio (`8 / 4 / 1` GPU)
+
+- **8-GPU True 768p Real-Time Live (`RTF 0.966`) — Recommended Decoupled Mode** *(keeps weights hot in VRAM so Live / Web / Cinema reconnect in `0.5 s`)*:
+
+```bash
+# Terminal 1 — Start persistent 8-GPU model server ONCE (~49.7 s load with H3_NVFP4_PATH)
+rh-infinite serve --engine h3 --gpus 8 --port 7870
+
+# Terminal 2 — Launch live broadcast driver (connects to Terminal 1 in 0.5 s)
+rh-infinite live --engine h3 --gpus 8 --host-id chloe_neon_en_female --profile 768p_9x16_rt
+
+# Terminal 3 — Open Bilingual Demo Web Studio -> http://localhost:8000
+rh-infinite web --engine h3 --gpus 8 --host 0.0.0.0 --port 8000
+```
+
+> Prefer a single process without `serve`? Add `--direct`: `rh-infinite live --engine h3 --gpus 8 --direct --host-id chloe_neon_en_female --profile 768p_9x16_rt`.
+
+- **4-GPU Single-Switch (`TP4×CP1`) & 1-GPU Buffered Streaming** *(single command, runs directly in-process)*:
+
+```bash
+# 4-GPU Single-Switch Buffered / Near-Live (GPUs 0-3, RTF 2.33 @ 768x1344)
+CUDA_VISIBLE_DEVICES=0,1,2,3 rh-infinite live --engine h3 --gpus 4 \
+  --host-id chloe_neon_en_female --profile 768p_9x16_rt
+
+# 1-GPU Buffered Streaming (24-32 GiB GPU, preview / pre-buffered playlist)
+CUDA_VISIBLE_DEVICES=0 rh-infinite live --engine h3 --gpus 1 \
+  --host-id chloe_neon_en_female --profile 640p_9x16_rt
+```
+
+#### C. SenseNova-Realita SM120 — Real-Time Live (`4 / 8` GPU) & Single-GPU (`1× 5090`)
+
+> `rh-infinite live --engine realita` loads `RealitaLiveDriver` directly on the target GPUs — **one command, no `serve` process needed** (do not launch `serve --engine realita` on the same GPUs at the same time).
+
+```bash
+# 1. 4-GPU True 768p Real-Time Live (25.1-26.3 fps @ 500 W — beats official 8-GPU baseline!)
+CUDA_VISIBLE_DEVICES=0,1,2,3 rh-infinite live --engine realita --gpus 4 \
+  --host-id chloe_neon_en_female --profile 768p_9x16_rt --task-mode RefA2VA
+
+# 2. 8-GPU High-Headroom Live (32.8-35.0 fps + Switch-Aware 8-GPU Parallel VAE)
+rh-infinite live --engine realita --gpus 8 \
+  --host-id chloe_neon_en_female --profile 768p_9x16_rt --task-mode RefA2VA
+
+# Optional Terminal 2 (for either 4-GPU or 8-GPU Realita Live): open Web UI -> http://localhost:8000
+rh-infinite web --engine realita --gpus 4 --host 0.0.0.0 --port 8000
+
+# 3. 1-GPU Continuous Output (5s / 15s / 30s / 60s — zero 135 GB BF16 needed!)
+#    Quick run (auto-loads bundled examples/prompts/realita_demo.json):
+CUDA_VISIBLE_DEVICES=0 rh-infinite generate --engine realita --duration 15 --res 768x1344
+#    Custom reference image + voice + prompt (--mode ref2va | refa2v | refa2va):
+CUDA_VISIBLE_DEVICES=0 rh-infinite generate \
+  --engine realita --duration 15 --res 768x1344 --mode refa2va \
   --ref-image examples/assets/chloe_neon_en_768x1344.jpg \
   --ref-audio examples/assets/chloe_en.wav \
   --prompt "A charismatic host smiles warmly on a rainy neon street and welcomes viewers" \
   --out ./outputs/realita_15s.mp4
-
-# 3C. Persistent Model Server + 8/4-GPU Real-Time Live (0.5 s hot attach!)
-#   Option 1: RH-H3 Infinite 8-GPU 768p Live (RTF 0.966)
-rh-infinite serve --engine h3 --gpus 8 --port 7870
-rh-infinite live --engine h3 --gpus 8 --host-id chloe_neon_en_female --profile 768p_9x16_rt
-#   Option 2: SenseNova-Realita SM120 4-GPU 768p Live (25.1-26.3 fps @ 500 W!)
-CUDA_VISIBLE_DEVICES=0,1,2,3 rh-infinite serve --engine realita --gpus 4 --port 7870
-rh-infinite live --engine realita --gpus 4 --host-id chloe_neon_en_female --profile 768p_9x16_rt
-
-# 3D. Unified Bilingual Demo Web Studio (Live Studio + Cinema + Realita 1-GPU + Engine Switcher)
-rh-infinite web --host 0.0.0.0 --port 8000
 ```
+
+#### D. Unified Demo Web Studio & Standalone API Server (`/v1/*`)
+
+- **Demo Web Studio (`rh-infinite web --host 0.0.0.0 --port 8000`)**: Opens the bilingual (EN ⇄ 中文) Live Studio, Cinema (`2+2/3+3/4+4`), and Realita Single-GPU UI at `http://<server-ip>:8000`. Automatically shares `./outputs/live_studio` with `rh-infinite live` (zero extra flags) and supports OBS/VLC pull (`http://<server-ip>:8000/api/v1/stream.mp4`) plus hot-push RTMP/SRT/HLS.
+- **Standalone Persistent Model Server (`rh-infinite serve --engine h3|realita --gpus 8|4|1 --port 7870`)**: Exposes `/v1/*` HTTP + POSIX `/dev/shm` zero-copy IPC for custom pipelines and programmatic clients — see [`docs/api_reference.md`](./docs/api_reference.md).
 
 ---
 

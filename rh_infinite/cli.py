@@ -508,7 +508,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
 
 def _cmd_live(args: argparse.Namespace) -> int:
     eng = args.engine.strip().lower()
-    out_dir = Path(args.out_dir) if args.out_dir else (resolve_output_dir() / f"live_{eng}_{args.gpus}gpu")
+    out_dir = Path(args.out_dir) if args.out_dir else (resolve_output_dir() / "live_studio")
     out_dir.mkdir(parents=True, exist_ok=True)
 
     if eng == "h3":

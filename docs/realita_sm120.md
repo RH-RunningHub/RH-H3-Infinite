@@ -70,18 +70,29 @@ rh-infinite doctor --strict
 > - On **8× RTX 5090 (`TP4×CP2`)**, per-GPU draw sits at only `270–310 W`, so `450 W` and `500 W` differ by just `0.6%` — `450 W` is already optimal.
 > - **Never use `TP8×CP1` on dual PCIe Switch nodes**: cross-switch AllReduces slow DiT by **`+16.7%–+19.4%`** (`28.71 fps` vs. `32.60 fps` @ 450 W). Always use `TP4×CP2` for 8 GPUs.
 
-### 2.2 Launch Commands (4-GPU & 8-GPU Live + Persistent Server)
+### 2.2 Launch Commands (4-GPU & 8-GPU Real-Time Live + Demo Web Studio)
+
+`rh-infinite live --engine realita` runs `RealitaLiveDriver` directly on the target GPUs (no separate `serve` daemon required — **do not** run `serve --engine realita` and `live --engine realita` simultaneously on the same GPUs).
 
 ```bash
-# Option A: Persistent Model Server + Thin Live Driver + Demo Web Studio (4-GPU 768p Real-Time!)
-CUDA_VISIBLE_DEVICES=0,1,2,3 rh-infinite serve --engine realita --gpus 4 --port 7870
-rh-infinite live --engine realita --gpus 4 --host-id chloe_neon_en_female --profile 768p_9x16_rt
-rh-infinite web --engine realita --host 0.0.0.0 --port 8000
+# Option A: 4-GPU TP4xCP1 True 768p Real-Time Live (25.1-26.3 fps @ 500 W!)
+# Terminal 1 (Live Engine -> writes live_studio stream + telemetry)
+CUDA_VISIBLE_DEVICES=0,1,2,3 rh-infinite live --engine realita --gpus 4 \
+  --host-id chloe_neon_en_female --profile 768p_9x16_rt --task-mode RefA2VA
+
+# Terminal 2 (Optional Bilingual Demo Web Studio -> http://localhost:8000)
+rh-infinite web --engine realita --gpus 4 --host 0.0.0.0 --port 8000
 
 # Option B: 8-GPU TP4xCP2 + Switch-Aware 8-GPU Parallel VAE (32.8-35.0 fps @ 768x1344!)
-rh-infinite serve --engine realita --gpus 8 --port 7870
-rh-infinite live --engine realita --gpus 8 --host-id xiaoman_beach_9x16 --profile 768p_9x16_rt
+# Terminal 1 (Live Engine)
+rh-infinite live --engine realita --gpus 8 \
+  --host-id xiaoman_beach_9x16 --profile 768p_9x16_rt --task-mode RefA2VA
+
+# Terminal 2 (Optional Demo Web Studio -> http://localhost:8000)
+rh-infinite web --engine realita --gpus 8 --host 0.0.0.0 --port 8000
 ```
+
+> If you want a standalone HTTP `/v1/*` + `/dev/shm` model server for programmatic API clients instead of the live broadcast driver, launch `rh-infinite serve --engine realita --gpus 4 --port 7870` (or `--gpus 8`) on its own dedicated GPUs — see [api_reference.md](./api_reference.md).
 
 All three SenseNova-Realita driving modes are supported out-of-the-box:
 - **`Ref2VA`**: Reference image(s) + text prompt → joint video + audio generation.

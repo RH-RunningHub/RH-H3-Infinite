@@ -4,26 +4,30 @@
 
 <div align="center">
 
+<p align="center">
+  <a href="https://www.runninghub.cn">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/runninghub_logo_dark.svg" />
+      <source media="(prefers-color-scheme: light)" srcset="./docs/assets/runninghub_logo_light.svg" />
+      <img alt="RunningHub" src="./docs/assets/runninghub_logo_light.svg" width="240" height="42" />
+    </picture>
+  </a>
+</p>
+
 <h1>RH-H3-Infinite</h1>
 
 <p><b>统一 NVIDIA Blackwell（SM120）双引擎实时互动直播与单卡无限长视频平台</b></p>
 
 <p><b>RH-H3 无限</b>（8/4/1 卡直播 + 单卡 <code>2+2 / 3+3 / 4+4</code> 无缝 <code>9+3</code> 影视） &nbsp;·&nbsp; <b>商汤 SenseNova-Realita SM120</b>（4 卡 <code>25–26 fps</code> / 8 卡 <code>33–35 fps</code> 真 768p 实时直播 + 单卡 <code>5s–60s</code>）</p>
 
-<p>
-  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License: Apache-2.0"></a>
-  <img src="https://img.shields.io/badge/Python-3.11%2B-3776AB.svg" alt="Python 3.11+">
-  <img src="https://img.shields.io/badge/CUDA-13.0%20%7C%20SM120-76B900.svg" alt="CUDA 13.0 SM120">
-  <a href="https://modelscope.cn/organization/RunningHubAI"><img src="https://img.shields.io/badge/ModelScope-模型库-624AFF.svg" alt="ModelScope"></a>
-  <a href="https://huggingface.co/RunningHubAI"><img src="https://img.shields.io/badge/%F0%9F%A4%97%20Hugging%20Face-Models-FFD21E.svg" alt="Hugging Face"></a>
-</p>
+<p align="center"><a href="./LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License: Apache-2.0" height="20" /></a>&nbsp;<a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.11%2B-3776AB.svg" alt="Python 3.11+" height="20" /></a>&nbsp;<a href="https://developer.nvidia.com/cuda-toolkit"><img src="https://img.shields.io/badge/CUDA-13.0%20%7C%20SM120-76B900.svg" alt="CUDA 13.0 SM120" height="20" /></a>&nbsp;<a href="https://modelscope.cn/organization/RunningHubAI"><img src="https://img.shields.io/badge/ModelScope-%E6%A8%A1%E5%9E%8B%E5%BA%93-624AFF.svg" alt="ModelScope" height="20" /></a>&nbsp;<a href="https://huggingface.co/RunningHubAI"><img src="https://img.shields.io/badge/%F0%9F%A4%97%20Hugging%20Face-Models-FFD21E.svg" alt="Hugging Face" height="20" /></a></p>
 
 <p>
   <a href="#效果展示">效果展示</a> ·
   <a href="#最新动态与硬件选型矩阵">选型矩阵</a> ·
   <a href="#五大主体系统架构">系统架构</a> ·
   <a href="#模型库与双镜像下载">模型下载</a> ·
-  <a href="#三步快速开始">快速开始</a> ·
+  <a href="#快速开始与运行方式">快速开始与运行</a> ·
   <a href="#实测基准数据">实测基准</a> ·
   <a href="./docs/api_reference.md">接口文档</a>
 </p>
@@ -147,7 +151,7 @@ flowchart TB
 | **★ RH-H3 无限单文件 NVFP4** | **通用 `1/4/8` 卡 NVFP4-RHT16**（已融合 `exp4c_g080` LoRA，`932` 张量，**`11.67 GiB`** / `12.53 GB`，SHA-256 `26f50280…`） | `H3_NVFP4_PATH`<br/>`./models/rh_h3_infinite_exp4c_g080_nvfp4.safetensors` | [RunningHubAI/RH-H3-Infinite-Weights](https://modelscope.cn/models/RunningHubAI/RH-H3-Infinite-Weights) | [RunningHubAI/RH-H3-Infinite-Weights](https://huggingface.co/RunningHubAI/RH-H3-Infinite-Weights) |
 | **★ 商汤 Realita 单文件 NVFP4** | **通用 `1/4/8` 卡 NVFP4-RHT16**（内置 `config.json` 与 `adaln_b4`/`std`，`844` 张量，**`11.91 GiB`** / `12.79 GB`，SHA-256 `fd7891f5…`） | `REALITA_NVFP4_PATH`<br/>`./models/sensenova_realita_v1_nvfp4.safetensors` | [RunningHubAI/RH-H3-Infinite-Weights](https://modelscope.cn/models/RunningHubAI/RH-H3-Infinite-Weights) | [RunningHubAI/RH-H3-Infinite-Weights](https://huggingface.co/RunningHubAI/RH-H3-Infinite-Weights) |
 | **MiniMax-H3 共享底座** | 双引擎共享 `vae/`、`audio_vae/`、`text_encoder/`（Qwen3-VL-32B）、`tokenizer/`、`processor/` | `H3_MODEL_DIR`<br/>`./models/MiniMax-H3` | [MiniMaxAI/MiniMax-H3](https://modelscope.cn/models/MiniMaxAI/MiniMax-H3) | [MiniMaxAI/MiniMax-H3](https://huggingface.co/MiniMaxAI/MiniMax-H3) |
-| **LBH-2D 潜空间上采样器** | 纯 PyTorch 2D 上采样权重，用于无缝 `2+2 / 3+3 / 4+4` 与真 1080p 直出 | `H3_UPSCALER_PATH`<br/>`./models/lbh_upscaler_2d.safetensors` | [RunningHubAI/rh-h3-lbh-2d-upscaler](https://modelscope.cn/models/RunningHubAI/rh-h3-lbh-2d-upscaler) | [RunningHubAI/rh-h3-lbh-2d-upscaler](https://huggingface.co/RunningHubAI/rh-h3-lbh-2d-upscaler) |
+| **LBH-2D 潜空间上采样器** | 纯 PyTorch 2D 上采样权重，用于无缝 `2+2 / 3+3 / 4+4` 与真 1080p 直出 | `H3_UPSCALER_PATH`<br/>`./models/lbh_upscaler_2d.safetensors` | [RunningHubAI/RH-H3-Infinite-Weights](https://modelscope.cn/models/RunningHubAI/RH-H3-Infinite-Weights) | [RunningHubAI/RH-H3-Infinite-Weights](https://huggingface.co/RunningHubAI/RH-H3-Infinite-Weights) |
 | **Realita Qwen3-VL PP4 NVFP4** *（可选）* | 预量化 4 卡 Qwen3-VL 编码器，用于超低延迟 Realita 直播（留空则自动回退 `H3_MODEL_DIR/text_encoder`） | `REALITA_QWEN_NVFP4_DIR`<br/>*（可选）* | 运行 `python -m rh_infinite.realita.core.quantize qwen-pp4` 生成 | 运行 `python -m rh_infinite.realita.core.quantize qwen-pp4` 生成 |
 | **入门与 7 主播素材包** | 仓库内置 Chloe EN 与小满 ZH 入门素材（[`examples/assets/`](./examples/assets/)，总计 `< 1 MB`）；完整 7 主播高清包按需下载 | `examples/assets/` *（已内置）* | [RunningHubAI/rh-h3-infinite-assets](https://modelscope.cn/datasets/RunningHubAI/RH-H3-Infinite-Assets) | [RunningHubAI/rh-h3-infinite-assets](https://huggingface.co/datasets/RunningHubAI/RH-H3-Infinite-Assets) |
 | *旧版 / 仅导出用原始权重* *（可选）* | `H3_INT8C_DIR`、`H3_LORA_PATH`、`REALITA_MODEL_DIR`（`SenseTime/SenseNova-Realita-V1.0`）、`REALITA_NVFP4_DIR`——**推理无需配置**；仅自导出 `rh-infinite quantize` 时按需下载 | `.env` 留空即可 | [MiniMax-H3-INT8c](https://modelscope.cn/models/RunningHubAI/rh-minimax-h3-hybrid-unet) · [exp4c_g080](https://modelscope.cn/models/RunningHubAI/rh-h3-infinite-exp4c-g080) · [Realita V1.0](https://modelscope.cn/models/SenseTime/SenseNova-Realita-V1.0) | [MiniMax-H3-INT8c](https://huggingface.co/RunningHubAI/rh-minimax-h3-hybrid-fl2va-ref2va-b25-49-int8-r-unet) · [exp4c_g080](https://huggingface.co/RunningHubAI/rh-h3-infinite-exp4c-g080) · [Realita V1.0](https://huggingface.co/SenseTime/SenseNova-Realita-V1.0) |
@@ -180,68 +184,138 @@ rh-infinite quantize --engine realita \
 
 ---
 
-## 三步快速开始
+## 快速开始与运行方式
 
 ### 环境要求
-- **硬件**：离线影视/单卡输出需 `1× NVIDIA RTX 5090`（32 GiB，Blackwell `sm_120`）；真 768p 实时互动直播需 `4×` 或 `8× RTX 5090` **PCIe Gen5 Switch** 服务器（关闭 PCIe ACS，详见 [docs/h3_live_and_cinema.md](./docs/h3_live_and_cinema.md)）。
+- **硬件**：单卡长视频 / 影视输出需 `1× NVIDIA RTX 5090`（32 GiB，Blackwell `sm_120`）；真 768p 实时互动直播需 `4×` 或 `8× RTX 5090` **PCIe Gen5 Switch** 服务器（关闭 PCIe ACS，详见 [docs/h3_live_and_cinema.md](./docs/h3_live_and_cinema.md)）。
 - **软件**：Linux x86_64、**CUDA Toolkit 13.0+**（`nvcc` 支持 `-arch=sm_120`）、Python **3.11+**、`g++`（C++17 + OpenMP）与 `ffmpeg`（支持 `h264_nvenc`、`aac`、`flv`、`mpegts`）。
 
-### 第 1 步：按序安装 PyTorch（`+cu130`）、锁定 `diffusers` 与本包
+### 1. 安装、编译内核与下载单文件权重（一次性准备）
 
 ```bash
+# 第 1 步：克隆仓库，按序安装 PyTorch (+cu130)、锁定版 diffusers 与本包
 git clone https://github.com/RunningHubAI/RH-H3-Infinite.git
 cd RH-H3-Infinite
-
-# 1. 安装 CUDA 13.0 版 PyTorch（已在 torch==2.14.1+cu130 实测验证）
 pip install "torch>=2.10.0" "torchvision" --index-url https://download.pytorch.org/whl/cu130
-
-# 2. 安装官方 PyPI 锁定版 diffusers（内置完整 MiniMax-H3 模块化管线）
 pip install "diffusers==0.42.0"
-
-# 3. 可编辑安装本仓库 + Blackwell SM120 与商汤 Realita 依赖
 pip install -e ".[blackwell,realita]"
-
-# 4. 生成本地配置（填写单文件 NVFP4 路径 `H3_NVFP4_PATH` / `REALITA_NVFP4_PATH` 与可选 LLM API Key）
 cp .env.example .env
-```
 
-### 第 2 步：一次性编译全部 22 个 SM120 内核并执行体检
-
-```bash
+# 第 2 步：一次性编译全部 22 个 SM120 内核（约 10 秒，全动态几何——换分辨率/主播永不重编！）
 CUDA_HOME=/usr/local/cuda-13.0 CUDA_ARCH=sm_120 make kernels
+
+# 第 3 步：下载通用单文件 NVFP4 权重 + 共享 VAE/Qwen + LBH-2D（海外可换 `--source hf`）
+rh-infinite download --target h3-fp4 --source modelscope
+rh-infinite download --target realita-fp4 --source modelscope
+rh-infinite download --target h3 --source modelscope
+rh-infinite download --target upscaler --source modelscope
+
+# 第 4 步：一键体检（检查 GPU、22 个 .so 内核与单文件权重）
 rh-infinite doctor --strict
 ```
 
-> 全部 22 个 `.so` 动态库（19 个 H3 + 3 个 Realita/Qwen-TP4）约 `10 秒` 编译至 `./build/`，全动态几何参数化——**切换分辨率、画幅、主播或参考图均无需重新编译**。
+### 2. 按卡数与场景一键速查
 
-### 第 3 步：四条命令直达双引擎全部能力
+| 显卡配置 | 目标场景 | 启动命令 |
+| :---: | :--- | :--- |
+| **`1× 5090`** | **H3 单卡无缝冒烟** *（零 API Key，`2+2`）* | `CUDA_VISIBLE_DEVICES=0 rh-infinite cinema --backend 1gpu --tier 2+2 --storyboard examples/prompts/cinema_tiger.json --no-vlm-guard` |
+| **`1× 5090`** | **H3 一句话导演影视** *（`2+2 / 3+3 / 4+4`）* | `CUDA_VISIBLE_DEVICES=0 rh-infinite cinema --backend 1gpu --tier 4+4 --prompt "你的故事..." --duration 15 --aspect 768p_9x16` |
+| **`1× 5090`** | **商汤 Realita `5s–60s` 输出** *（一行速跑）* | `CUDA_VISIBLE_DEVICES=0 rh-infinite generate --engine realita --duration 15 --res 768x1344` |
+| **`4× 5090`** | **商汤 Realita 4 卡真 768p 直播** *（`25–26 fps`）* | `CUDA_VISIBLE_DEVICES=0,1,2,3 rh-infinite live --engine realita --gpus 4 --host-id xiaoman_beach_9x16 --profile 768p_9x16_rt` |
+| **`8× 5090`** | **商汤 Realita 8 卡高帧直播** *（`33–35 fps`）* | `rh-infinite live --engine realita --gpus 8 --host-id xiaoman_beach_9x16 --profile 768p_9x16_rt` |
+| **`8× 5090`** | **H3 8 卡真 768p 直播** *（`RTF 0.966`，解耦常驻）* | 终端 1：`rh-infinite serve --engine h3 --gpus 8` · 终端 2：`rh-infinite live --engine h3 --gpus 8` |
+| **任意配置** | **双语 Demo Web Studio** *（`:8000` 可视化台）* | `rh-infinite web --host 0.0.0.0 --port 8000` *（自动对接 `./outputs/live_studio` 实时流）* |
+
+---
+
+### 3. 分场景详细运行指南
+
+#### A. RH-H3 无限 — 单卡长视频与影视输出（`1× RTX 5090`：`2+2 / 3+3 / 4+4` 与 `5s–60s`）
 
 ```bash
-# 3A. RH-H3 无限 — 零 API Key 单卡无缝 2+2 冒烟（直接运行内置分镜 JSON！）
+# 1. 零 API Key 极速冒烟（直接运行仓库内置分镜 JSON，单文件冷加载 ~2.7s，峰值显存 <24 GiB）
 CUDA_VISIBLE_DEVICES=0 rh-infinite cinema \
   --backend 1gpu --tier 2+2 \
   --storyboard examples/prompts/cinema_tiger.json --no-vlm-guard \
   --out-dir ./outputs/tiger_smoke
 
-# 3B. 商汤 SenseNova-Realita SM120 — 单卡连续输出（支持 5s / 15s / 30s / 60s）
+# 2. 一句话自动分镜影视（在 `.env` 配置 H3_LLM_API_KEY；支持 --tier 2+2 | 3+3 | 4+4）
+CUDA_VISIBLE_DEVICES=0 rh-infinite cinema \
+  --backend 1gpu --tier 4+4 \
+  --prompt "红袍旅人独行雪林竹海，身旁一头白虎缓步同行，镜头环绕推近" \
+  --duration 15 --aspect 768p_9x16 --lang zh \
+  --out-dir ./outputs/my_cinema
+
+# 3. 单卡 1-Pass 连续直出（5s / 15s / 30s / 60s，显存恒定 21.6 GiB）
 CUDA_VISIBLE_DEVICES=0 rh-infinite generate \
-  --engine realita --gpus 1 --duration 15 --res 768x1344 --mode refa2va \
+  --engine h3 --duration 15 --res 768x1344 \
+  --ref-image examples/assets/xiaoman_beach_9x16.jpg \
+  --ref-audio examples/assets/xiaoman_zh.wav \
+  --prompt "阳光明媚的海边沙滩上，女生对着镜头自然微笑并轻松聊天" \
+  --out ./outputs/h3_15s.mp4
+```
+
+#### B. RH-H3 无限 — 互动直播（`8 / 4 / 1` 卡）
+
+- **8 卡真 768p 实时直播（`RTF 0.966`，推荐解耦常驻模式）**：模型权重在终端 1 常驻显存，直播 / 网页 / 影视客户端 `0.5 秒` 秒连切换、无需重复加载：
+
+```bash
+# 终端 1 — 启动 8 卡常驻模型服务（单文件权重仅需 ~49.7 秒就绪）
+rh-infinite serve --engine h3 --gpus 8 --port 7870
+
+# 终端 2 — 启动直播推流驱动（0.5 秒热连终端 1）
+rh-infinite live --engine h3 --gpus 8 --host-id xiaoman_beach_9x16 --profile 768p_9x16_rt
+
+# 终端 3 — 打开双语 Demo Web Studio -> 浏览器访问 http://localhost:8000
+rh-infinite web --engine h3 --gpus 8 --host 0.0.0.0 --port 8000
+```
+
+> 如需单进程直接开播（不启 `serve`），直接加 `--direct`：`rh-infinite live --engine h3 --gpus 8 --direct --host-id xiaoman_beach_9x16 --profile 768p_9x16_rt`。
+
+- **4 卡单 Switch（`TP4×CP1`）与 1 卡缓冲推流** *（单命令进程内直跑，无需额外 `serve`）*：
+
+```bash
+# 4 卡单 Switch 缓冲/准实时直播（GPUs 0-3，768×1344 RTF 2.33）
+CUDA_VISIBLE_DEVICES=0,1,2,3 rh-infinite live --engine h3 --gpus 4 \
+  --host-id xiaoman_beach_9x16 --profile 768p_9x16_rt
+
+# 1 卡缓冲推流模式（24–32 GiB 单卡可用，适合推流调试与离线播单）
+CUDA_VISIBLE_DEVICES=0 rh-infinite live --engine h3 --gpus 1 \
+  --host-id xiaoman_beach_9x16 --profile 640p_9x16_rt
+```
+
+#### C. 商汤 SenseNova-Realita SM120 — 真 768p 实时直播（`4 / 8` 卡）与单卡输出（`1× 5090`）
+
+> `rh-infinite live --engine realita` 直接在目标显卡拉起 `RealitaLiveDriver`——**一条命令开播，无需另起 `serve`**（请勿在同一批显卡上同时运行 `serve --engine realita` 与 `live --engine realita`）。
+
+```bash
+# 1. 4 卡真 768p 实时直播（500 W 下 25.1–26.3 fps，一半硬件成本反超官方 8 卡！）
+CUDA_VISIBLE_DEVICES=0,1,2,3 rh-infinite live --engine realita --gpus 4 \
+  --host-id xiaoman_beach_9x16 --profile 768p_9x16_rt --task-mode RefA2VA
+
+# 2. 8 卡高裕度实时直播（32.8–35.0 fps + Switch 感知 8 卡并行 VAE）
+rh-infinite live --engine realita --gpus 8 \
+  --host-id xiaoman_beach_9x16 --profile 768p_9x16_rt --task-mode RefA2VA
+
+# 可选终端 2（配合 4 卡或 8 卡 Realita 直播）：打开 Web 控制台 -> http://localhost:8000
+rh-infinite web --engine realita --gpus 4 --host 0.0.0.0 --port 8000
+
+# 3. 单卡连续输出（5s / 15s / 30s / 60s，完全免去 135 GB BF16！）
+#    极简一行试跑（自动读取内置 examples/prompts/realita_demo.json）：
+CUDA_VISIBLE_DEVICES=0 rh-infinite generate --engine realita --duration 15 --res 768x1344
+#    自定义参考图 + 参考音色 + 提示词（--mode 支持 ref2va | refa2v | refa2va）：
+CUDA_VISIBLE_DEVICES=0 rh-infinite generate \
+  --engine realita --duration 15 --res 768x1344 --mode refa2va \
   --ref-image examples/assets/xiaoman_beach_9x16.jpg \
   --ref-audio examples/assets/xiaoman_zh.wav \
   --prompt "阳光明媚的海边沙滩上，女生对着镜头自然微笑并轻松聊天" \
   --out ./outputs/realita_15s.mp4
-
-# 3C. 统一常驻模型服务 + 8/4 卡实时互动直播（客户端 0.5 秒热连！）
-#   方案 1：RH-H3 无限 8 卡 768p 实时直播（RTF 0.966）
-rh-infinite serve --engine h3 --gpus 8 --port 7870
-rh-infinite live --engine h3 --gpus 8 --host-id xiaoman_beach_9x16 --profile 768p_9x16_rt
-#   方案 2：商汤 Realita SM120 4 卡 768p 实时直播（25.1-26.3 fps @ 500 W！）
-CUDA_VISIBLE_DEVICES=0,1,2,3 rh-infinite serve --engine realita --gpus 4 --port 7870
-rh-infinite live --engine realita --gpus 4 --host-id xiaoman_beach_9x16 --profile 768p_9x16_rt
-
-# 3D. 一键启动统一双语 Demo Web Studio（直播间 + 影视台 + Realita 单卡 + 引擎实时切换）
-rh-infinite web --host 0.0.0.0 --port 8000
 ```
+
+#### D. 统一双语 Demo Web Studio 与独立 `/v1/*` 模型服务
+
+- **Demo Web Studio（`rh-infinite web --host 0.0.0.0 --port 8000`）**：浏览器打开 `http://<服务器IP>:8000` 即可一站式切换中英文、切换 `RH-H3 无限 ⇄ 商汤 Realita` 引擎，并操作直播间、一句话影视与 Realita 单卡任务；默认自动对接 `rh-infinite live` 的 `./outputs/live_studio` 实时流（零额外参数），同时支持 OBS/VLC 拉流（`http://<服务器IP>:8000/api/v1/stream.mp4`）与热插拔 RTMP/SRT/HLS 推流。
+- **独立常驻模型服务（`rh-infinite serve --engine h3|realita --gpus 8|4|1 --port 7870`）**：对外暴露 `/v1/*` HTTP 与 POSIX `/dev/shm` 零拷贝 IPC 接口供业务管线集成，详见 [`docs/api_reference.md`](./docs/api_reference.md)。
 
 ---
 
