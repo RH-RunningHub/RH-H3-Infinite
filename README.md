@@ -8,11 +8,11 @@
 
 <h1>RH-H3-Infinite</h1>
 
-<p><b>Unified NVIDIA Blackwell (SM120) Dual-Engine Platform for Real-Time Interactive Audio-Video Livestreaming &amp; Unbounded Single-GPU Long-Video Cinema</b></p>
+<p><b>Dual-Engine Platform Built for NVIDIA RTX 5090 (PCIe Gen5 Switch, No NVLink) — Real-Time Interactive Audio-Video Livestreaming &amp; Single-GPU Long-Video Cinema</b></p>
 
-<p><b>RH-H3 Infinite</b> (8/4/1-GPU Live &amp; 1-GPU <code>2+2 / 3+3 / 4+4</code> Seam-Zero <code>9+3</code> Cinema) &nbsp;·&nbsp; <b>SenseNova-Realita SM120</b> (4-GPU <code>25–26 fps</code> &amp; 8-GPU <code>33–35 fps</code> True 768p Live + 1-GPU <code>5s–60s</code>)</p>
+<p><b>RH-H3 Infinite</b> (8/4/1× 5090 Live &amp; 1× 5090 <code>2+2 / 3+3 / 4+4</code> Seam-Zero <code>9+3</code> Cinema) &nbsp;·&nbsp; <b>SenseNova-Realita</b> (4× 5090 <code>25–26 fps</code> &amp; 8× 5090 <code>33–35 fps</code> True 768p Live + 1× 5090 <code>5s–60s</code>)</p>
 
-<p align="center"><a href="https://opensource.org/licenses/Apache-2.0"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License: Apache-2.0" height="20" /></a>&nbsp;<a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.11%2B-3776AB.svg" alt="Python 3.11+" height="20" /></a>&nbsp;<a href="https://developer.nvidia.com/cuda-toolkit"><img src="https://img.shields.io/badge/CUDA-13.0%20%7C%20SM120-76B900.svg" alt="CUDA 13.0 SM120" height="20" /></a>&nbsp;<a href="https://huggingface.co/RunningHubAI"><img src="https://img.shields.io/badge/%F0%9F%A4%97%20Hugging%20Face-Models-FFD21E.svg" alt="Hugging Face" height="20" /></a>&nbsp;<a href="https://modelscope.cn/organization/RunningHubAI"><img src="https://img.shields.io/badge/ModelScope-Models-624AFF.svg" alt="ModelScope" height="20" /></a></p>
+<p align="center"><a href="https://opensource.org/licenses/Apache-2.0"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License: Apache-2.0" height="20" /></a>&nbsp;<a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.11%2B-3776AB.svg" alt="Python 3.11+" height="20" /></a>&nbsp;<a href="https://developer.nvidia.com/cuda-toolkit"><img src="https://img.shields.io/badge/RTX%205090-PCIe%20Gen5%20Switch-76B900.svg" alt="RTX 5090 PCIe Gen5 Switch" height="20" /></a>&nbsp;<a href="https://huggingface.co/RunningHubAI"><img src="https://img.shields.io/badge/%F0%9F%A4%97%20Hugging%20Face-Models-FFD21E.svg" alt="Hugging Face" height="20" /></a>&nbsp;<a href="https://modelscope.cn/organization/RunningHubAI"><img src="https://img.shields.io/badge/ModelScope-Models-624AFF.svg" alt="ModelScope" height="20" /></a></p>
 
 <p>
   <a href="#visual-showcase">Showcase</a> ·
@@ -52,7 +52,7 @@
       <video src="https://github.com/user-attachments/assets/PLACEHOLDER_H3_8GPU_LIVE_768P" width="100%" controls></video>
     </td>
     <td width="50%" align="center">
-      <b>SenseNova-Realita SM120 — 4-GPU / 8-GPU <code>25–35 fps</code> True 768p Live</b><br/>
+      <b>SenseNova-Realita on RTX 5090 Switch — 4-GPU / 8-GPU <code>25–35 fps</code> True 768p Live</b><br/>
       <sub>4× RTX 5090 (<b>25.1–26.3 fps</b>) &amp; 8× RTX 5090 (<b>32.8–35.0 fps</b>) · <code>TTFF_warm</code> 577–758 ms</sub><br/>
       <video src="https://github.com/user-attachments/assets/PLACEHOLDER_REALITA_SM120_LIVE" width="100%" controls></video>
     </td>
@@ -66,12 +66,12 @@
 ## News & Hardware-to-Engine Selection Matrix
 
 ### News
-- **[2026-12]** Added **Universal Single-File Blackwell SM120 NVFP4-RHT16 Checkpoints** (`rh_h3_infinite_exp4c_g080_nvfp4.safetensors`, `11.67 GiB` &amp; `sensenova_realita_v1_nvfp4.safetensors`, `11.91 GiB`): one topology-agnostic `.safetensors` file per engine runs across **`1 / 4 / 8` GPUs** via exact `[N//128, K//64, 512]` tile slicing with **zero online quantization** and **zero INT8c / LoRA / 135 GB BF16 required at inference** — cutting H3 1-GPU cold load **`6.3–6.7×`** (`17–18.1 s → 2.71 s`), H3 4-GPU boot by **`26.3 s`** (`73.0 s → 46.7 s`), and H3 8-GPU server boot by **`~40 s`** (`89.9 s → 49.7 s`), alongside the new `rh-infinite quantize` CLI.
-- **[2026-12]** Released **RH-H3-Infinite v1.0.0** (Apache-2.0): unified `rh_infinite` package + **22 open-source Blackwell SM120 kernels** (`NVFP4-RHT16`, CP2 Sparse Ring DeCo-FP8, TP4/TP8 Qwen3-VL, Switch-Aware 8-GPU Parallel VAE, OpenMP Deflicker), **RH-H3 Infinite** (`8/4/1-GPU` Live + 1-GPU `2+2/3+3/4+4` Seam-Zero + True 1080p + MasterDirector v4.1), **SenseNova-Realita SM120** (`4-GPU 25–26 fps` &amp; `8-GPU 33–35 fps` Live + 1-GPU `5s–60s`), Unified Persistent Model Server (`/dev/shm` IPC), and Bilingual Demo Web Studio.
+- **[2026-12]** Added **Universal Single-File RTX 5090 NVFP4-RHT16 Checkpoints** (`rh_h3_infinite_exp4c_g080_nvfp4.safetensors`, `11.67 GiB` &amp; `sensenova_realita_v1_nvfp4.safetensors`, `11.91 GiB`): one topology-agnostic `.safetensors` file per engine runs across **`1 / 4 / 8` GPUs** via exact `[N//128, K//64, 512]` tile slicing with **zero online quantization** and **zero INT8c / LoRA / 135 GB BF16 required at inference** — cutting H3 1-GPU cold load **`6.3–6.7×`** (`17–18.1 s → 2.71 s`), H3 4-GPU boot by **`26.3 s`** (`73.0 s → 46.7 s`), and H3 8-GPU server boot by **`~40 s`** (`89.9 s → 49.7 s`), alongside the new `rh-infinite quantize` CLI.
+- **[2026-12]** Released **RH-H3-Infinite v1.0.0** (Apache-2.0): unified `rh_infinite` package + **22 open-source RTX 5090 PCIe Switch kernels** (`NVFP4-RHT16`, CP2 Sparse Ring DeCo-FP8, TP4/TP8 Qwen3-VL, Switch-Aware 8-GPU Parallel VAE, OpenMP Deflicker), **RH-H3 Infinite** (`8/4/1-GPU` Live + 1-GPU `2+2/3+3/4+4` Seam-Zero + True 1080p + MasterDirector v4.1), **SenseNova-Realita (RTX 5090)** (`4-GPU 25–26 fps` &amp; `8-GPU 33–35 fps` Live + 1-GPU `5s–60s`), Unified Persistent Model Server (`/dev/shm` IPC), and Bilingual Demo Web Studio.
 
 ### Dual-Engine Hardware Selection Matrix (`RTX 5090 32 GiB`, Dual PCIe Gen5 Switch — No NVLink)
 
-| GPU Tier | **RH-H3 Infinite** *(Bidirectional Full-Window)* | **SenseNova-Realita SM120** *(Causal Chunked Streaming)* |
+| GPU Tier | **RH-H3 Infinite** *(Bidirectional Full-Window)* | **SenseNova-Realita (RTX 5090)** *(Causal Chunked Streaming)* |
 | :--- | :--- | :--- |
 | **`1× RTX 5090`** *(24–32 GiB)* | **Offline Seam-Zero Cinema (`2+2 / 3+3 / 4+4` + True 1080p)**: 5s in **`26.3–27.3 s`** (`2+2`), 15s in **`87.0–89.5 s`**, bounded **`20.5–21.6 GiB`** (`ΔVRAM = 0`, 24 GiB GPU compatible, `92.4 MB` Host RAM).<br/>**1-GPU Live**: **Buffered Streaming** (`RTF 4.56–7.45`, honest non-real-time preview/playlist streaming). | **Offline Continuous `5s–60s` Output (`1-Pass b4 + compact`)**: 15s in **`82.64 s`**, 30s in **`141.31 s`**, 60s in **`258.79 s`** (`768×1344`, `2.06×` faster than H3 1-Pass) or **`137.37 s`** (`544×960`, `10.40 fps` E2E). Constant **`28.96 GiB`** (`ΔVRAM = 0`, requires 32 GiB GPU). |
 | **`4× RTX 5090`** *(Single Switch)* | **Single-Switch `TP4×CP1` Buffered / Near-Live (`768×1344`)**: **`9.92 s/w`** (`DiT 7.85 s`, `VAE 1.85 s`, **`RTF 2.33` / `10.3 fps`**), `24.84 GiB/GPU` (zero cross-switch comm; non-`<1.0` buffered streaming). | **True 768p Real-Time Live (`TP4×CP1` @ `500 W`)**: **`25.07–26.25 fps`** (`RTF 0.914–0.957`), `TTFF_warm 729–758 ms`, `≤ 21.0 GiB/GPU` full stack — **matches &amp; beats official 8-GPU `LightX2V` at half the cost!** |
@@ -79,54 +79,15 @@
 
 **When to pick which engine?**
 - Pick **RH-H3 Infinite** for **one-prompt multi-shot cinema (`MasterDirector v4.1`)**, full **`9+3` multi-reference control** (12 slots @ `21.76 GiB`), **true 1080p (`1056×1920`)**, **24 GiB single-GPU compatibility**, or **bidirectional 8-GPU 768p livestreaming**.
-- Pick **SenseNova-Realita SM120** for **4-GPU cost-effective true 768p real-time live (`25–26 fps`)**, **8-GPU `33–35 fps` `< 610 ms` warm-interactive live**, or **fast `15s–60s` single-GPU talking-head generation**.
+- Pick **SenseNova-Realita (RTX 5090)** for **4-GPU cost-effective true 768p real-time live (`25–26 fps`)**, **8-GPU `33–35 fps` `< 610 ms` warm-interactive live**, or **fast `15s–60s` single-GPU talking-head generation**.
 
 ---
 
 ## Architecture
 
-RH-H3-Infinite is organized into **5 clean, strictly acyclic pillars** (`kernels/` has zero imports from `rh_infinite/`):
+RH-H3-Infinite is organized into **5 strictly acyclic pillars** (`kernels/` has zero imports from `rh_infinite/`), specifically co-designed for **`1× / 4× / 8× NVIDIA RTX 5090 (32 GiB)` on PCIe Gen5 Switch servers without NVLink** (intra-switch `TP4` PIX P2P + low-frequency inter-switch `CP2` & Switch-Aware 8-GPU async VAE — **not** a generic SM120 / Blackwell compatibility claim):
 
-```mermaid
-flowchart TB
-    subgraph P5["5. Unified CLI & Bilingual Demo Web Studio (rh_infinite/cli.py + demo_web/)"]
-        WEB["Bilingual Demo Web Studio (ZH / EN)\nLive Studio | Cinema & Single-GPU Output\nEngine Switch: RH-H3 Infinite <-> SenseNova-Realita"]
-        CLI["Unified CLI (rh-infinite)\nserve | live | cinema | generate | web | quantize | build-kernels | doctor | download"]
-        EGRESS["Fault-Isolated Multi-Sink Egress (common/egress/)\nNVENC H.264 + 48 kHz AAC -> MSE / OBS / RTMP / RTMPS / SRT / HLS / MP4"]
-    end
-
-    subgraph P34["3 & 4. Dual-Engine Execution & Shared Live Agent"]
-        direction LR
-        subgraph P3["3. RH-H3 Infinite (rh_infinite/h3_infinite/)"]
-            H3_LIVE["H3 Live (8 / 4 / 1 GPU)\n- 8-GPU TP4xCP2 (768p RTF 0.966)\n- 4-GPU TP4xCP1 (Single Switch)\n- 1-GPU Buffered Streaming (24-32G)"]
-            H3_1G["H3 Single-GPU & Cinema (1x RTX 5090)\n- Seam-Zero Two-Pass: 2+2 / 3+3 / 4+4 + 1080p\n- Pure-PyTorch LBH-2D Upscaler\n- MasterDirector v4.1 (9+3 + Cross-CUT 2-Ref)"]
-        end
-        subgraph P4["4. SenseNova-Realita SM120 (rh_infinite/realita/)"]
-            R_LIVE["Realita Live (8 / 4 GPU)\n- 8-GPU TP4xCP2 + Switch-Aware VAE (32.8-35.0 fps)\n- 4-GPU TP4xCP1 + 4-GPU VAE (25.1-26.3 fps)"]
-            R_1G["Realita Single-GPU Output (1x RTX 5090)\n- 1-Pass NVFP4 + b4_4fwd + DecoCompact\n- 5s / 15s / 30s / 60s (60s 768p: 258.8s; 544p: 137.4s)"]
-        end
-        AGENT["Shared Bilingual Live Agent (rh_infinite/agent/)\nHostPackage v2 | LiveEvolutionBrain | MobilityPlanner | RealitaAgent"]
-    end
-
-    subgraph P2["2. Unified Decoupled Model Server (rh_infinite/serve/)"]
-        SRV["Persistent Model Server (/v1/* + /dev/shm Zero-Copy IPC)\n0.5s Hot Attach | DynamicCanvasManager | HandleStore | CooperativeLease\nEngineAdapter: h3 | realita (8 / 4 / 1 GPU)"]
-    end
-
-    subgraph P1["1. Shared Blackwell SM120 Kernels (kernels/ + third_party/)"]
-        K_H3["H3 NVFP4 & Native CUDA (19 .so)\nNVFP4-RHT16 | TP4xCP2/CP1 | CP2 DeCo-FP8 Dense & Sparse\nTP8 Qwen3-VL | Dynamic VAE | OpenMP CPU Deflicker"]
-        K_R["Realita & Qwen TP4 CUDA (3 .so)\nlibrealita_nvfp4.so | librealita_fused_ops.so | libqwen_tp4_ops.so"]
-        K_TP["third_party/deco_attention (Apache-2.0)\nNVIDIA TensorRT-LLM SM120 CuTe-DSL Primitives"]
-    end
-
-    WEB --> AGENT
-    CLI --> H3_LIVE & H3_1G & R_LIVE & R_1G
-    AGENT --> H3_LIVE & R_LIVE
-    H3_LIVE & R_LIVE --> EGRESS
-    H3_LIVE & H3_1G & R_LIVE & R_1G --> SRV
-    SRV --> K_H3 & K_R & K_TP
-    H3_1G -. "Direct 1-GPU (--backend 1gpu)" .-> K_H3
-    R_1G -. "Direct 1-GPU (--gpus 1)" .-> K_R
-```
+<p align="center"><img src="./docs/assets/architecture_en.png" alt="RH-H3-Infinite 5-Pillar Architecture for RTX 5090 PCIe Gen5 Switch" width="100%" /></p>
 
 Deep dive: [docs/architecture.md](./docs/architecture.md) · [kernels/README.md](./kernels/README.md)
 
@@ -179,8 +140,8 @@ rh-infinite quantize --engine realita \
 ## Quick Start & How to Run
 
 ### Prerequisites
-- **Hardware**: `1× NVIDIA RTX 5090` (32 GiB, Blackwell `sm_120`) for single-GPU Cinema / `5s–60s` output; `4×` or `8× RTX 5090` on a **PCIe Gen5 Switch** node (PCIe ACS disabled — see [docs/h3_live_and_cinema.md](./docs/h3_live_and_cinema.md)) for true 768p real-time live streaming.
-- **Software**: Linux x86_64, **CUDA Toolkit 13.0+** (`nvcc` with `-arch=sm_120`), Python **3.11+**, `g++` (C++17 + OpenMP), and `ffmpeg` (`h264_nvenc`, `aac`, `flv`, `mpegts`).
+- **Hardware Scope (RTX 5090 + PCIe Gen5 Switch Specific — Not Generic SM120)**: Engineered and verified specifically for **`1× NVIDIA RTX 5090` (32 GiB)** single-card generation and **`4×` / `8× NVIDIA RTX 5090`** servers wired via **PCIe Gen5 Switch without NVLink** (intra-switch `PIX` P2P with PCIe ACS disabled — see [docs/h3_live_and_cinema.md](./docs/h3_live_and_cinema.md)). Other SM120 / Blackwell GPUs or non-Switch topologies are **not** guaranteed.
+- **Software**: Linux x86_64, **CUDA Toolkit 13.0+** (`nvcc -arch=sm_120` for RTX 5090), Python **3.11+**, `g++` (C++17 + OpenMP), and `ffmpeg` (`h264_nvenc`, `aac`, `flv`, `mpegts`).
 
 ### 1. Install, Build Kernels & Download Single-File Weights (One-Time Setup)
 
@@ -193,7 +154,7 @@ pip install "diffusers==0.42.0"
 pip install -e ".[blackwell,realita]"
 cp .env.example .env
 
-# Step 2: Compile all 22 SM120 kernels once (~10 s, dynamic geometry — never recompile!)
+# Step 2: Compile all 22 RTX 5090 kernels once (~10 s, dynamic geometry — never recompile!)
 CUDA_HOME=/usr/local/cuda-13.0 CUDA_ARCH=sm_120 make kernels
 
 # Step 3: Download universal single-file NVFP4 checkpoints + shared VAE/Qwen + LBH-2D
@@ -277,7 +238,7 @@ CUDA_VISIBLE_DEVICES=0 rh-infinite live --engine h3 --gpus 1 \
   --host-id chloe_neon_en_female --profile 640p_9x16_rt
 ```
 
-#### C. SenseNova-Realita SM120 — Real-Time Live (`4 / 8` GPU) & Single-GPU (`1× 5090`)
+#### C. SenseNova-Realita (RTX 5090) — Real-Time Live (`4 / 8` GPU) & Single-GPU (`1× 5090`)
 
 > `rh-infinite live --engine realita` loads `RealitaLiveDriver` directly on the target GPUs — **one command, no `serve` process needed** (do not launch `serve --engine realita` on the same GPUs at the same time).
 
@@ -321,8 +282,8 @@ All figures measured directly on **NVIDIA RTX 5090 (32 GiB, `sm_120`, dual PCIe 
 | Engine &amp; Configuration | GPUs (Power) | Resolution &amp; Mode | DiT | VAE | Steady Throughput / RTF | `TTFF_warm` / Stability | Peak VRAM / GPU |
 | :--- | :---: | :--- | :---: | :---: | :---: | :--- | :---: |
 | Official `LightX2V` *(baseline)* | `8× 5090` | `768p` (`Ref2VA/A2V/A2VA`) | — | — | `24.78–25.34 fps` (`0.95–0.97`) | — | — |
-| **SenseNova-Realita SM120 (`TP4×CP2`)** | **`8× 5090` (`500 W`)** | **`768×1344` (`Ref2VA/A2V/A2VA`)** | `419.8–420.3 ms` | `66.5–97.5 ms` | **`32.83–34.95 fps` (`0.687–0.731`)** | **`577–608 ms`** · 9-Img `32.62 fps` | `15.69–18.16 GiB` |
-| **SenseNova-Realita SM120 (`TP4×CP1`)** | **`4× 5090` (`500 W`)** | **`768×1344` (`Ref2VA/A2V/A2VA`)** | `517.1–524.3 ms` | `130.5–153.8 ms` | **`25.07–26.25 fps` (`0.914–0.957`)** | **`729–758 ms`** *(beats 8-GPU baseline!)* | `15.61 GiB` *(full `21.00`)* |
+| **SenseNova-Realita (RTX 5090) (`TP4×CP2`)** | **`8× 5090` (`500 W`)** | **`768×1344` (`Ref2VA/A2V/A2VA`)** | `419.8–420.3 ms` | `66.5–97.5 ms` | **`32.83–34.95 fps` (`0.687–0.731`)** | **`577–608 ms`** · 9-Img `32.62 fps` | `15.69–18.16 GiB` |
+| **SenseNova-Realita (RTX 5090) (`TP4×CP1`)** | **`4× 5090` (`500 W`)** | **`768×1344` (`Ref2VA/A2V/A2VA`)** | `517.1–524.3 ms` | `130.5–153.8 ms` | **`25.07–26.25 fps` (`0.914–0.957`)** | **`729–758 ms`** *(beats 8-GPU baseline!)* | `15.61 GiB` *(full `21.00`)* |
 | **RH-H3 Infinite (`TP4×CP2` Sparse)** | **`8× 5090` (`500 W`)** | **`768×1344`** (4-NFE Full Bidir.) | `3.056 s/w` | `1.027 s/w` | **`4.138 s/w` (`RTF 0.966`)** | `7.74 s` click-to-air · **`CER 0.000`** | `25.87 GiB` |
 | **RH-H3 Infinite (`TP4×CP2` Y3 Dense)** | **`8× 5090` (`500 W`)** | **`768×1024`** (3:4 Portrait) | `3.354 s/w` | `0.762 s/w` | **`4.116 s/w` (`RTF 0.969`)** | **`0/11` jumps**, `0.968` BG SSIM, `94+ min` | `16.98 GiB` |
 | RH-H3 Infinite (`TP4×CP1`) | `4× 5090` | `768×1344` (Single Switch) | `7.85 s/w` | `1.85 s/w` | `9.92 s/w` (`RTF 2.33` · `10.3 fps`) | Buffered / near-live (`Qwen 0.11 s`) | `24.84 GiB` |
@@ -337,8 +298,8 @@ All figures measured directly on **NVIDIA RTX 5090 (32 GiB, `sm_120`, dual PCIe 
 | **RH-H3 Infinite `2+2` + Agent** | `768p` (8-case) | `15 s` (`360f`) | `68.0 s` | `18.8 s` | **`87.0 s`** *(incl. `0.25 s` swap)* | **`21.38 GiB`** | `SFace 0.382` (`0.659` max) · **`WER 0.0000`** |
 | **RH-H3 Infinite `3+3` Direct 1080p** | **`1056×1920`** | `5 s` (`119f`) | `88.06 s` | `28.20 s` | **`116.26 s`** (`-35.3%` vs 6-NFE) | **`28.44 GiB`** | Native 1080p direct output · `CER 0.0000` |
 | **RH-H3 Infinite `1-Pass` Rollout** | `768×1344` | `5 / 15 / 30 / 60 s` | `30.6 → 459.5 s` | `6.1 → 74.4 s` | `36.9 / 127.0 / 263.7 / 534.2 s` | **`21.60 GiB` (`Δ=0`)** | 24 GiB GPU ready · **`92.4 MB` Host RAM** |
-| **SenseNova-Realita SM120 `1-Pass`** | `768×1344` | `5 / 15 / 30 / 60 s` | `39.7 → 212.5 s` | `3.8 → 46.0 s` | `43.8 /` **`82.6 / 141.3 / 258.8 s`** | `28.96 GiB` (`Δ=0`) | **`2.06×` faster @ 60 s** (`16.47 GiB` Host RAM) |
-| **SenseNova-Realita SM120 `1-Pass`** | `544×960` | `5 / 15 / 30 / 60 s` | `19.3 → 99.7 s` | `3.1 → 37.5 s` | `22.6 / 43.3 / 74.5 /` **`137.4 s`** | `28.77 GiB` (`Δ=0`) | **`10.40 fps` E2E** (2.29 min for 60 s!) |
+| **SenseNova-Realita (RTX 5090) `1-Pass`** | `768×1344` | `5 / 15 / 30 / 60 s` | `39.7 → 212.5 s` | `3.8 → 46.0 s` | `43.8 /` **`82.6 / 141.3 / 258.8 s`** | `28.96 GiB` (`Δ=0`) | **`2.06×` faster @ 60 s** (`16.47 GiB` Host RAM) |
+| **SenseNova-Realita (RTX 5090) `1-Pass`** | `544×960` | `5 / 15 / 30 / 60 s` | `19.3 → 99.7 s` | `3.1 → 37.5 s` | `22.6 / 43.3 / 74.5 /` **`137.4 s`** | `28.77 GiB` (`Δ=0`) | **`10.40 fps` E2E** (2.29 min for 60 s!) |
 
 ### 3. Universal Single-File NVFP4-RHT16 Cold-Load & Strict-Isolation Verification
 
@@ -360,7 +321,7 @@ Measured from a clean isolated install with **ONLY** the two single-file NVFP4 c
 ```text
 RH-H3-Infinite/
 ├── .github/                  # CI workflow (ruff + CPU pytest + 0-skip hygiene), Issue/PR templates, SECURITY
-├── kernels/                  # Pillar 1: 22 SM120 CUDA/Triton/CuTe-DSL/OpenMP kernels (0 upward imports)
+├── kernels/                  # Pillar 1: 22 RTX 5090 CUDA/Triton/CuTe-DSL/OpenMP kernels (0 upward imports)
 ├── third_party/              # Vendored NVIDIA TensorRT-LLM deco_attention (Apache-2.0 LICENSE included)
 ├── rh_infinite/              # Single installable Python package (`rh-infinite` CLI)
 │   ├── common/               #   env_loader, kernel_loader, 3-tier config, physics, multi-sink egress
@@ -378,7 +339,7 @@ RH-H3-Infinite/
 
 - [System Architecture &amp; Dual-Engine Pareto Boundary](./docs/architecture.md)
 - [RH-H3 Infinite Guide: 8/4/1-GPU Live, PCIe ACS Tuning &amp; Single-GPU Cinema](./docs/h3_live_and_cinema.md)
-- [SenseNova-Realita SM120 Guide: 8/4-GPU Live, 1-GPU 5s–60s &amp; NVFP4 Quantization](./docs/realita_sm120.md)
+- [SenseNova-Realita (RTX 5090) Guide: 8/4-GPU Live, 1-GPU 5s–60s &amp; NVFP4 Quantization](./docs/realita_sm120.md)
 - [Verified Reproducible Benchmarks (Suites 1–8)](./docs/benchmarks.md)
 - [API Reference (`/v1/*` Model Server &amp; `/api/v1/*` Demo Web Studio)](./docs/api_reference.md)
 
@@ -386,7 +347,7 @@ RH-H3-Infinite/
 
 ## Roadmap
 
-- [x] **v1.0.0**: Unified 5-pillar package (`rh_infinite`), 22 open-source SM120 kernels (`NVFP4-RHT16`, CP2 Sparse DeCo-FP8, Switch-Aware 8-GPU VAE, OpenMP Deflicker), RH-H3 Infinite (`8/4/1-GPU` Live + 1-GPU Seam-Zero `2+2/3+3/4+4` + True 1080p + MasterDirector v4.1), SenseNova-Realita SM120 (`4/8-GPU` `25–35 fps` Live + 1-GPU `5s–60s`), Persistent Model Server, and Bilingual Demo Web Studio.
+- [x] **v1.0.0**: Unified 5-pillar package (`rh_infinite`), 22 open-source RTX 5090 kernels (`NVFP4-RHT16`, CP2 Sparse DeCo-FP8, Switch-Aware 8-GPU VAE, OpenMP Deflicker), RH-H3 Infinite (`8/4/1-GPU` Live + 1-GPU Seam-Zero `2+2/3+3/4+4` + True 1080p + MasterDirector v4.1), SenseNova-Realita (RTX 5090) (`4/8-GPU` `25–35 fps` Live + 1-GPU `5s–60s`), Persistent Model Server, and Bilingual Demo Web Studio.
 - [ ] Prebuilt Linux `sm_120` binary wheels (`pip install rh-h3-infinite`) and official CUDA 13.0 Docker images.
 - [ ] Two-Pass `2+2 / 3+3 / 4+4` + `LBH-2D` execution directly on the 8-GPU Persistent Model Server (`--backend serve`).
 - [ ] Realita Agent `<d>[Language] ...</d>` direct speech-tag passthrough and multi-GPU Cinema orchestration.
@@ -396,7 +357,7 @@ RH-H3-Infinite/
 
 ## Citation
 
-If you use **RH-H3-Infinite** or its SM120 kernel suite in your research or production systems, please cite:
+If you use **RH-H3-Infinite** or its RTX 5090 PCIe Switch kernel suite in your research or production systems, please cite:
 
 ```bibtex
 @article{runninghub2026rhh3infinite,
@@ -411,7 +372,7 @@ If you use **RH-H3-Infinite** or its SM120 kernel suite in your research or prod
 
 ## License & Third-Party Notices
 
-- **Code &amp; Custom SM120 Kernels (`rh_infinite/`, `kernels/`, `configs/`, `examples/`, `docs/`)**: Released under the **[Apache License 2.0](./LICENSE)**.
+- **Code &amp; Custom RTX 5090 Kernels (`rh_infinite/`, `kernels/`, `configs/`, `examples/`, `docs/`)**: Released under the **[Apache License 2.0](./LICENSE)**.
 - **Vendored NVIDIA TensorRT-LLM `deco_attention`**: Located in `third_party/deco_attention/`, licensed under the **[Apache License 2.0](./third_party/deco_attention/LICENSE)** (Copyright NVIDIA Corporation &amp; Affiliates).
 - **Upstream Foundation Model Weights (Separate Licenses)**: Neither **MiniMax-H3** checkpoints nor **SenseNova-Realita V1.0** weights are distributed in this repository. Download them separately and comply with their respective upstream model licenses.
 

@@ -8,11 +8,11 @@
 
 <h1>RH-H3-Infinite</h1>
 
-<p><b>统一 NVIDIA Blackwell（SM120）双引擎实时互动直播与单卡无限长视频平台</b></p>
+<p><b>专为 NVIDIA RTX 5090（PCIe Gen5 Switch 无 NVLink 拓扑）打造的双引擎实时互动直播与单卡长视频平台</b></p>
 
-<p><b>RH-H3 无限</b>（8/4/1 卡直播 + 单卡 <code>2+2 / 3+3 / 4+4</code> 无缝 <code>9+3</code> 影视） &nbsp;·&nbsp; <b>商汤 SenseNova-Realita SM120</b>（4 卡 <code>25–26 fps</code> / 8 卡 <code>33–35 fps</code> 真 768p 实时直播 + 单卡 <code>5s–60s</code>）</p>
+<p><b>RH-H3 无限</b>（8/4/1× 5090 直播 + 单卡 <code>2+2 / 3+3 / 4+4</code> 无缝 <code>9+3</code> 影视） &nbsp;·&nbsp; <b>商汤 SenseNova-Realita</b>（4× 5090 <code>25–26 fps</code> / 8× 5090 <code>33–35 fps</code> 真 768p 实时直播 + 单卡 <code>5s–60s</code>）</p>
 
-<p align="center"><a href="https://opensource.org/licenses/Apache-2.0"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License: Apache-2.0" height="20" /></a>&nbsp;<a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.11%2B-3776AB.svg" alt="Python 3.11+" height="20" /></a>&nbsp;<a href="https://developer.nvidia.com/cuda-toolkit"><img src="https://img.shields.io/badge/CUDA-13.0%20%7C%20SM120-76B900.svg" alt="CUDA 13.0 SM120" height="20" /></a>&nbsp;<a href="https://modelscope.cn/organization/RunningHubAI"><img src="https://img.shields.io/badge/ModelScope-%E6%A8%A1%E5%9E%8B%E5%BA%93-624AFF.svg" alt="ModelScope" height="20" /></a>&nbsp;<a href="https://huggingface.co/RunningHubAI"><img src="https://img.shields.io/badge/%F0%9F%A4%97%20Hugging%20Face-Models-FFD21E.svg" alt="Hugging Face" height="20" /></a></p>
+<p align="center"><a href="https://opensource.org/licenses/Apache-2.0"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License: Apache-2.0" height="20" /></a>&nbsp;<a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.11%2B-3776AB.svg" alt="Python 3.11+" height="20" /></a>&nbsp;<a href="https://developer.nvidia.com/cuda-toolkit"><img src="https://img.shields.io/badge/RTX%205090-PCIe%20Gen5%20Switch-76B900.svg" alt="RTX 5090 PCIe Gen5 Switch" height="20" /></a>&nbsp;<a href="https://modelscope.cn/organization/RunningHubAI"><img src="https://img.shields.io/badge/ModelScope-%E6%A8%A1%E5%9E%8B%E5%BA%93-624AFF.svg" alt="ModelScope" height="20" /></a>&nbsp;<a href="https://huggingface.co/RunningHubAI"><img src="https://img.shields.io/badge/%F0%9F%A4%97%20Hugging%20Face-Models-FFD21E.svg" alt="Hugging Face" height="20" /></a></p>
 
 <p>
   <a href="#效果展示">效果展示</a> ·
@@ -52,7 +52,7 @@
       <video src="https://github.com/user-attachments/assets/PLACEHOLDER_H3_8GPU_LIVE_768P" width="100%" controls></video>
     </td>
     <td width="50%" align="center">
-      <b>商汤 SenseNova-Realita SM120 — 4 卡 / 8 卡 <code>25–35 fps</code> 真 768p 实时直播</b><br/>
+      <b>商汤 SenseNova-Realita（RTX 5090 Switch）— 4 卡 / 8 卡 <code>25–35 fps</code> 真 768p 实时直播</b><br/>
       <sub>4× RTX 5090（<b>25.1–26.3 fps</b>）与 8× RTX 5090（<b>32.8–35.0 fps</b>）· 热交互延迟 577–758 ms</sub><br/>
       <video src="https://github.com/user-attachments/assets/PLACEHOLDER_REALITA_SM120_LIVE" width="100%" controls></video>
     </td>
@@ -66,12 +66,12 @@
 ## 最新动态与硬件选型矩阵
 
 ### 最新动态
-- **[2026-12]** 重磅上线 **通用单文件 Blackwell SM120 NVFP4-RHT16 权重**（`rh_h3_infinite_exp4c_g080_nvfp4.safetensors` `11.67 GiB` 与 `sensenova_realita_v1_nvfp4.safetensors` `11.91 GiB`）：每引擎仅需一个拓扑无关 `.safetensors` 单文件即可通过精确 `[N//128, K//64, 512]` 分块切片原生通吃 **`1 / 4 / 8` 卡**，**零在线量化**、推理期**彻底免去 INT8c / LoRA / 135 GB BF16**——H3 单卡冷启动提速 **`6.3–6.7×`**（`17–18.1 s → 2.71 s`），H3 4 卡启动缩短 **`26.3 s`**（`73.0 s → 46.7 s`），H3 8 卡常驻服务启动缩短 **`~40 s`**（`89.9 s → 49.7 s`），并配套上线 `rh-infinite quantize` 一键导出命令。
-- **[2026-12]** 正式开源 **RH-H3-Infinite v1.0.0**（Apache-2.0）：统一 `rh_infinite` 单包 + **22 个全开源 Blackwell SM120 内核**（`NVFP4-RHT16`、CP2 稀疏 Ring DeCo-FP8、TP4/TP8 Qwen3-VL、Switch 感知 8 卡并行 VAE、OpenMP 时序去闪）、**RH-H3 无限**（`8/4/1 卡` 直播 + 单卡 `2+2/3+3/4+4` 无缝长视频 + 真 1080p + MasterDirector v4.1）、**商汤 SenseNova-Realita SM120**（`4 卡 25–26 fps` / `8 卡 33–35 fps` 真 768p 实时直播 + 单卡 `5s–60s` 高速输出）、统一常驻模型服务层（`/dev/shm` 零拷贝 IPC）与双语 Demo Web Studio。
+- **[2026-12]** 重磅上线 **通用单文件 RTX 5090 NVFP4-RHT16 权重**（`rh_h3_infinite_exp4c_g080_nvfp4.safetensors` `11.67 GiB` 与 `sensenova_realita_v1_nvfp4.safetensors` `11.91 GiB`）：每引擎仅需一个拓扑无关 `.safetensors` 单文件即可通过精确 `[N//128, K//64, 512]` 分块切片原生通吃 **`1 / 4 / 8` 卡**，**零在线量化**、推理期**彻底免去 INT8c / LoRA / 135 GB BF16**——H3 单卡冷启动提速 **`6.3–6.7×`**（`17–18.1 s → 2.71 s`），H3 4 卡启动缩短 **`26.3 s`**（`73.0 s → 46.7 s`），H3 8 卡常驻服务启动缩短 **`~40 s`**（`89.9 s → 49.7 s`），并配套上线 `rh-infinite quantize` 一键导出命令。
+- **[2026-12]** 正式开源 **RH-H3-Infinite v1.0.0**（Apache-2.0）：统一 `rh_infinite` 单包 + **22 个全开源 RTX 5090 PCIe Switch 内核**（`NVFP4-RHT16`、CP2 稀疏 Ring DeCo-FP8、TP4/TP8 Qwen3-VL、Switch 感知 8 卡并行 VAE、OpenMP 时序去闪）、**RH-H3 无限**（`8/4/1 卡` 直播 + 单卡 `2+2/3+3/4+4` 无缝长视频 + 真 1080p + MasterDirector v4.1）、**商汤 SenseNova-Realita（RTX 5090）**（`4 卡 25–26 fps` / `8 卡 33–35 fps` 真 768p 实时直播 + 单卡 `5s–60s` 高速输出）、统一常驻模型服务层（`/dev/shm` 零拷贝 IPC）与双语 Demo Web Studio。
 
 ### 双引擎硬件选型矩阵（`RTX 5090 32 GiB`，双 PCIe Gen5 Switch — 无需 NVLink）
 
-| 显卡配置 | **RH-H3 无限** *（无状态双向全窗）* | **商汤 SenseNova-Realita SM120** *（因果分块流式）* |
+| 显卡配置 | **RH-H3 无限** *（无状态双向全窗）* | **商汤 SenseNova-Realita（RTX 5090）** *（因果分块流式）* |
 | :--- | :--- | :--- |
 | **`1× RTX 5090`** *（24–32 GiB）* | **离线无缝长视频（`2+2 / 3+3 / 4+4` + 真 1080p）**：5s 仅 **`26.3–27.3 s`**（`2+2`），15s 仅 **`87.0–89.5 s`**，恒定 **`20.5–21.6 GiB`** 显存（`ΔVRAM = 0`，原生兼容 24 GiB 消费卡，主机内存仅 `92.4 MB`）。<br/>**单卡直播**：定位为 **缓冲推流（Buffered Streaming）**（`RTF 4.56–7.45`，非 `< 1.0` 真实时，适用于单卡推流调试与离线播单）。 | **离线连续 `5s–60s` 高速输出（`1-Pass b4 + compact`）**：15s 仅 **`82.64 s`**，30s **`141.31 s`**，60s **`258.79 s`**（`768×1344`，60s 较 H3 单遍快 `2.06×`）；`544×960` 60s 仅 **`137.37 s`**（`10.40 fps` E2E）。显存恒定 **`28.96 GiB`**（`ΔVRAM = 0`，需 32 GiB 显卡）。 |
 | **`4× RTX 5090`** *（单 Switch 直连）* | **单 Switch `TP4×CP1` 缓冲/准实时直播（`768×1344`）**：**`9.92 s/窗`**（`DiT 7.85 s`、`VAE 1.85 s`、**`RTF 2.33` / `10.3 fps`**），`24.84 GiB/卡`（零跨 Switch 通信，属非 `<1.0` 缓冲流）。 | **真 768p 实时直播（`TP4×CP1` @ `500 W`）**：**`25.07–26.25 fps`**（`RTF 0.914–0.957`），热交互 `TTFF_warm 729–758 ms`，全栈同驻 `≤ 21.0 GiB/卡`——**以一半显卡成本追平并反超官方 8 卡 `LightX2V`！** |
@@ -79,54 +79,15 @@
 
 **选型建议**：
 - 选 **RH-H3 无限**：一句话多镜头叙事影视（`MasterDirector v4.1`）、完整 **`9+3` 12 槽全模态多参考**（`21.76 GiB`）、**真 1080p 直出（`1056×1920`）**、**24 GiB 单卡兼容**，或 8 卡双向全窗 768p 直播。
-- 选 **商汤 SenseNova-Realita SM120**：**4 卡高性价比真 768p 实时直播（`25–26 fps`）**、**8 卡 `33–35 fps` 超低 `< 610 ms` 热交互直播**，或单卡 `15s–60s` 高速口播生成。
+- 选 **商汤 SenseNova-Realita（RTX 5090）**：**4 卡高性价比真 768p 实时直播（`25–26 fps`）**、**8 卡 `33–35 fps` 超低 `< 610 ms` 热交互直播**，或单卡 `15s–60s` 高速口播生成。
 
 ---
 
 ## 五大主体系统架构
 
-仓库严格按照 **五大主体、零环依赖** 组织（`kernels/` 为纯叶节点，对 `rh_infinite/` 零反向导入）：
+仓库严格按照 **五大主体、零环依赖** 组织（`kernels/` 为纯叶节点，对 `rh_infinite/` 零反向导入），并面向 **`1× / 4× / 8× NVIDIA RTX 5090（32 GiB）` + 双 PCIe Gen5 Switch 无 NVLink 拓扑** 深度协同设计（Switch 内 `TP4` PIX 直连 P2P + 跨 Switch 低频 `CP2` 与 Switch 感知 8 卡异步 VAE——**并非通用 SM120 / Blackwell 全系列兼容方案**）：
 
-```mermaid
-flowchart TB
-    subgraph P5["5. Demo Web & CLI 统一入口 (rh_infinite/cli.py + demo_web/)"]
-        WEB["双语 Demo Web Studio（中 / 英）\n直播间 | 影视与单卡输出台\n引擎实时切换：RH-H3 无限 <-> 商汤 Realita"]
-        CLI["统一 CLI (rh-infinite)\nserve | live | cinema | generate | web | quantize | build-kernels | doctor | download"]
-        EGRESS["故障隔离多路视频接出 (common/egress/)\nNVENC H.264 + 48 kHz AAC -> MSE / OBS / RTMP / RTMPS / SRT / HLS / MP4"]
-    end
-
-    subgraph P34["3 & 4. 双引擎运行与共享直播智能体"]
-        direction LR
-        subgraph P3["3. 无限模型 (rh_infinite/h3_infinite/)"]
-            H3_LIVE["H3 直播（8 / 4 / 1 卡）\n- 8 卡 TP4xCP2（768p RTF 0.966）\n- 4 卡 TP4xCP1（单 Switch 直连）\n- 1 卡缓冲流（Buffered Streaming, 24-32G）"]
-            H3_1G["H3 单卡长视频（1× RTX 5090）\n- Seam-Zero 两阶段：2+2 / 3+3 / 4+4 + 真 1080p\n- 纯 PyTorch LBH-2D 潜空间上采样器\n- MasterDirector v4.1（9+3 + 跨切镜 2-Ref）"]
-        end
-        subgraph P4["4. 商汤 Realita SM120 (rh_infinite/realita/)"]
-            R_LIVE["Realita 直播（8 / 4 卡）\n- 8 卡 TP4xCP2 + Switch 感知 VAE（32.8-35.0 fps）\n- 4 卡 TP4xCP1 + 4 卡 VAE（25.1-26.3 fps）"]
-            R_1G["Realita 单卡输出（1× RTX 5090）\n- 1-Pass NVFP4 + b4_4fwd + DecoCompact\n- 5s / 15s / 30s / 60s（60s 768p 258.8s；544p 137.4s）"]
-        end
-        AGENT["双引擎共享互动智能体 (rh_infinite/agent/)\nHostPackage v2 | LiveEvolutionBrain | MobilityPlanner | RealitaAgent"]
-    end
-
-    subgraph P2["2. 统一解耦模型服务层 (rh_infinite/serve/)"]
-        SRV["统一常驻模型服务（/v1/* + /dev/shm 零拷贝 IPC）\n0.5s 热连 | DynamicCanvasManager | HandleStore | CooperativeLease\n引擎适配器：h3 | realita（8 / 4 / 1 卡）"]
-    end
-
-    subgraph P1["1. 共享 Blackwell SM120 内核底座 (kernels/ + third_party/)"]
-        K_H3["H3 NVFP4 与原生 CUDA（19 个 .so）\nNVFP4-RHT16 | TP4xCP2/CP1 | CP2 DeCo-FP8 稠密与稀疏\nTP8 Qwen3-VL | 动态 VAE | OpenMP CPU 时序去闪"]
-        K_R["Realita 与共享 Qwen TP4 CUDA（3 个 .so）\nlibrealita_nvfp4.so | librealita_fused_ops.so | libqwen_tp4_ops.so"]
-        K_TP["third_party/deco_attention（Apache-2.0）\nNVIDIA TensorRT-LLM SM120 CuTe-DSL 底层原语"]
-    end
-
-    WEB --> AGENT
-    CLI --> H3_LIVE & H3_1G & R_LIVE & R_1G
-    AGENT --> H3_LIVE & R_LIVE
-    H3_LIVE & R_LIVE --> EGRESS
-    H3_LIVE & H3_1G & R_LIVE & R_1G --> SRV
-    SRV --> K_H3 & K_R & K_TP
-    H3_1G -. "单卡直跑 (--backend 1gpu)" .-> K_H3
-    R_1G -. "单卡直跑 (--gpus 1)" .-> K_R
-```
+<p align="center"><img src="./docs/assets/architecture_zh.png" alt="RH-H3-Infinite 五大主体架构（面向 RTX 5090 PCIe Gen5 Switch）" width="100%" /></p>
 
 深度架构文档：[docs/architecture.md](./docs/architecture.md) · [kernels/README.md](./kernels/README.md)
 
@@ -179,8 +140,8 @@ rh-infinite quantize --engine realita \
 ## 快速开始与运行方式
 
 ### 环境要求
-- **硬件**：单卡长视频 / 影视输出需 `1× NVIDIA RTX 5090`（32 GiB，Blackwell `sm_120`）；真 768p 实时互动直播需 `4×` 或 `8× RTX 5090` **PCIe Gen5 Switch** 服务器（关闭 PCIe ACS，详见 [docs/h3_live_and_cinema.md](./docs/h3_live_and_cinema.md)）。
-- **软件**：Linux x86_64、**CUDA Toolkit 13.0+**（`nvcc` 支持 `-arch=sm_120`）、Python **3.11+**、`g++`（C++17 + OpenMP）与 `ffmpeg`（支持 `h264_nvenc`、`aac`、`flv`、`mpegts`）。
+- **硬件口径说明（专为 RTX 5090 + PCIe Gen5 Switch 定制，非通用 SM120）**：本仓库所有 CUDA 算子、P2P 通信网格与显存编排专为 **`1× NVIDIA RTX 5090`（32 GiB）** 单卡与 **`4×` / `8× RTX 5090` PCIe Gen5 Switch 无 NVLink 服务器**（须关闭 PCIe ACS 保证 Switch 内 `PIX` 直连，详见 [docs/h3_live_and_cinema.md](./docs/h3_live_and_cinema.md)）深度定制与实测；**不承诺对其他 SM120 / Blackwell 型号或非 Switch 拓扑通用兼容**。
+- **软件**：Linux x86_64、**CUDA Toolkit 13.0+**（针对 RTX 5090 使用 `nvcc -arch=sm_120` 编译）、Python **3.11+**、`g++`（C++17 + OpenMP）与 `ffmpeg`（支持 `h264_nvenc`、`aac`、`flv`、`mpegts`）。
 
 ### 1. 安装、编译内核与下载单文件权重（一次性准备）
 
@@ -193,7 +154,7 @@ pip install "diffusers==0.42.0"
 pip install -e ".[blackwell,realita]"
 cp .env.example .env
 
-# 第 2 步：一次性编译全部 22 个 SM120 内核（约 10 秒，全动态几何——换分辨率/主播永不重编！）
+# 第 2 步：一次性编译全部 22 个 RTX 5090 内核（约 10 秒，全动态几何——换分辨率/主播永不重编！）
 CUDA_HOME=/usr/local/cuda-13.0 CUDA_ARCH=sm_120 make kernels
 
 # 第 3 步：下载通用单文件 NVFP4 权重 + 共享 VAE/Qwen + LBH-2D（海外可换 `--source hf`）
@@ -276,7 +237,7 @@ CUDA_VISIBLE_DEVICES=0 rh-infinite live --engine h3 --gpus 1 \
   --host-id xiaoman_beach_9x16 --profile 640p_9x16_rt
 ```
 
-#### C. 商汤 SenseNova-Realita SM120 — 真 768p 实时直播（`4 / 8` 卡）与单卡输出（`1× 5090`）
+#### C. 商汤 SenseNova-Realita（RTX 5090） — 真 768p 实时直播（`4 / 8` 卡）与单卡输出（`1× 5090`）
 
 > `rh-infinite live --engine realita` 直接在目标显卡拉起 `RealitaLiveDriver`——**一条命令开播，无需另起 `serve`**（请勿在同一批显卡上同时运行 `serve --engine realita` 与 `live --engine realita`）。
 
@@ -320,8 +281,8 @@ CUDA_VISIBLE_DEVICES=0 rh-infinite generate \
 | 引擎与并行配置 | 显卡 (功耗) | 分辨率与模式 | DiT | VAE | 稳态吞吐 / RTF | 热交互 `TTFF_warm` / 稳定性 | 峰值显存 / 卡 |
 | :--- | :---: | :--- | :---: | :---: | :---: | :--- | :---: |
 | 官方 `LightX2V` *（文献基线）* | `8× 5090` | `768p` (`Ref2VA/A2V/A2VA`) | — | — | `24.78–25.34 fps` (`0.95–0.97`) | — | — |
-| **商汤 Realita SM120（`TP4×CP2`）** | **`8× 5090` (`500 W`)** | **`768×1344` (`Ref2VA/A2V/A2VA`)** | `419.8–420.3 ms` | `66.5–97.5 ms` | **`32.83–34.95 fps` (`0.687–0.731`)** | **`577–608 ms`** · 9 图稳 `32.62 fps` | `15.69–18.16 GiB` |
-| **商汤 Realita SM120（`TP4×CP1`）** | **`4× 5090` (`500 W`)** | **`768×1344` (`Ref2VA/A2V/A2VA`)** | `517.1–524.3 ms` | `130.5–153.8 ms` | **`25.07–26.25 fps` (`0.914–0.957`)** | **`729–758 ms`** *（半成本反超官方 8 卡！）* | `15.61 GiB` *（全栈 `21.00`）* |
+| **商汤 Realita（RTX 5090）（`TP4×CP2`）** | **`8× 5090` (`500 W`)** | **`768×1344` (`Ref2VA/A2V/A2VA`)** | `419.8–420.3 ms` | `66.5–97.5 ms` | **`32.83–34.95 fps` (`0.687–0.731`)** | **`577–608 ms`** · 9 图稳 `32.62 fps` | `15.69–18.16 GiB` |
+| **商汤 Realita（RTX 5090）（`TP4×CP1`）** | **`4× 5090` (`500 W`)** | **`768×1344` (`Ref2VA/A2V/A2VA`)** | `517.1–524.3 ms` | `130.5–153.8 ms` | **`25.07–26.25 fps` (`0.914–0.957`)** | **`729–758 ms`** *（半成本反超官方 8 卡！）* | `15.61 GiB` *（全栈 `21.00`）* |
 | **RH-H3 无限（`TP4×CP2` 稀疏）** | **`8× 5090` (`500 W`)** | **`768×1344`**（4-NFE 全双向） | `3.056 s/窗` | `1.027 s/窗` | **`4.138 s/窗` (`RTF 0.966`)** | `7.74 s` 弹幕上屏 · **`CER 0.000`** | `25.87 GiB` |
 | **RH-H3 无限（`TP4×CP2` Y3 稠密）** | **`8× 5090` (`500 W`)** | **`768×1024`**（3:4 竖屏） | `3.354 s/窗` | `0.762 s/窗` | **`4.116 s/窗` (`RTF 0.969`)** | **`0/11` 跳切**、`0.968` 背景 SSIM、`94+ min` | `16.98 GiB` |
 | RH-H3 无限（`TP4×CP1`） | `4× 5090` | `768×1344`（单 Switch） | `7.85 s/窗` | `1.85 s/窗` | `9.92 s/窗` (`RTF 2.33` · `10.3 fps`) | 缓冲 / 准实时（`Qwen 0.11 s`） | `24.84 GiB` |
@@ -336,8 +297,8 @@ CUDA_VISIBLE_DEVICES=0 rh-infinite generate \
 | **RH-H3 无限 `2+2` + 导演 Agent** | `768p`（8 案例） | `15 s`（`360f`） | `68.0 s` | `18.8 s` | **`87.0 s`** *（含 `0.25 s` 换页）* | **`21.38 GiB`** | `SFace 0.382`（峰值 `0.659`）· **`WER 0.0000`** |
 | **RH-H3 无限 `3+3` 真 1080p 直出** | **`1056×1920`** | `5 s`（`119f`） | `88.06 s` | `28.20 s` | **`116.26 s`**（较 6 步 `-35.3%`） | **`28.44 GiB`** | 原生 1080p 直出不缩回 · `CER 0.0000` |
 | **RH-H3 无限 `1-Pass` 连续生成** | `768×1344` | `5 / 15 / 30 / 60 s` | `30.6 → 459.5 s` | `6.1 → 74.4 s` | `36.9 / 127.0 / 263.7 / 534.2 s` | **`21.60 GiB`（`Δ=0`）** | 原生兼容 24 GiB 卡 · 主机内存仅 **`92.4 MB`** |
-| **商汤 Realita SM120 `1-Pass`** | `768×1344` | `5 / 15 / 30 / 60 s` | `39.7 → 212.5 s` | `3.8 → 46.0 s` | `43.8 /` **`82.6 / 141.3 / 258.8 s`** | `28.96 GiB`（`Δ=0`） | **60s 快 `2.06×`**（主机内存 `16.47 GiB`） |
-| **商汤 Realita SM120 `1-Pass`** | `544×960` | `5 / 15 / 30 / 60 s` | `19.3 → 99.7 s` | `3.1 → 37.5 s` | `22.6 / 43.3 / 74.5 /` **`137.4 s`** | `28.77 GiB`（`Δ=0`） | **`10.40 fps` E2E**（2.29 分钟出 60 秒！） |
+| **商汤 Realita（RTX 5090） `1-Pass`** | `768×1344` | `5 / 15 / 30 / 60 s` | `39.7 → 212.5 s` | `3.8 → 46.0 s` | `43.8 /` **`82.6 / 141.3 / 258.8 s`** | `28.96 GiB`（`Δ=0`） | **60s 快 `2.06×`**（主机内存 `16.47 GiB`） |
+| **商汤 Realita（RTX 5090） `1-Pass`** | `544×960` | `5 / 15 / 30 / 60 s` | `19.3 → 99.7 s` | `3.1 → 37.5 s` | `22.6 / 43.3 / 74.5 /` **`137.4 s`** | `28.77 GiB`（`Δ=0`） | **`10.40 fps` E2E**（2.29 分钟出 60 秒！） |
 
 ### 3. 通用单文件 NVFP4-RHT16 冷启动加速与严格隔离验证
 
@@ -359,7 +320,7 @@ CUDA_VISIBLE_DEVICES=0 rh-infinite generate \
 ```text
 RH-H3-Infinite/
 ├── .github/                  # CI 门禁（ruff + 纯 CPU pytest + 0-SKIP 脱敏检查）、Issue/PR 模板与安全策略
-├── kernels/                  # 主体 1：22 个 SM120 CUDA/Triton/CuTe-DSL/OpenMP 内核（零反向导入）
+├── kernels/                  # 主体 1：22 个 RTX 5090 CUDA/Triton/CuTe-DSL/OpenMP 内核（零反向导入）
 ├── third_party/              # 内置 NVIDIA TensorRT-LLM deco_attention（附官方 Apache-2.0 LICENSE）
 ├── rh_infinite/              # 唯一顶层 Python 包（统一 CLI：`rh-infinite`）
 │   ├── common/               #   env_loader、kernel_loader、3 级配置、物理护栏、多路视频接出
@@ -377,7 +338,7 @@ RH-H3-Infinite/
 
 - [五大主体系统架构与双引擎帕累托边界](./docs/architecture.md)
 - [RH-H3 无限指南：8/4/1 卡直播、PCIe ACS 调优与单卡影视](./docs/h3_live_and_cinema.md)
-- [商汤 SenseNova-Realita SM120 指南：8/4 卡实时直播、单卡 5s–60s 与 NVFP4 量化](./docs/realita_sm120.md)
+- [商汤 SenseNova-Realita（RTX 5090） 指南：8/4 卡实时直播、单卡 5s–60s 与 NVFP4 量化](./docs/realita_sm120.md)
 - [双引擎全量可复现消融数据（Suite 1–8）](./docs/benchmarks.md)
 - [统一模型服务（`/v1/*`）与 Demo Web Studio（`/api/v1/*`）接口规范](./docs/api_reference.md)
 
@@ -385,7 +346,7 @@ RH-H3-Infinite/
 
 ## 路线图
 
-- [x] **v1.0.0**：统一五大主体包（`rh_infinite`）、22 个开源 SM120 内核（`NVFP4-RHT16`、CP2 稀疏 DeCo-FP8、Switch 感知 8 卡 VAE、OpenMP 去闪）、RH-H3 无限（`8/4/1 卡` 直播 + 单卡无缝 `2+2/3+3/4+4` + 真 1080p + MasterDirector v4.1）、商汤 Realita SM120（`4/8 卡` `25–35 fps` 实时直播 + 单卡 `5s–60s`）、统一常驻模型服务与双语 Demo Web Studio。
+- [x] **v1.0.0**：统一五大主体包（`rh_infinite`）、22 个开源 RTX 5090 内核（`NVFP4-RHT16`、CP2 稀疏 DeCo-FP8、Switch 感知 8 卡 VAE、OpenMP 去闪）、RH-H3 无限（`8/4/1 卡` 直播 + 单卡无缝 `2+2/3+3/4+4` + 真 1080p + MasterDirector v4.1）、商汤 Realita（RTX 5090）（`4/8 卡` `25–35 fps` 实时直播 + 单卡 `5s–60s`）、统一常驻模型服务与双语 Demo Web Studio。
 - [ ] 发布 Linux `sm_120` 预编译 Wheel（`pip install rh-h3-infinite`）与官方 CUDA 13.0 Docker 镜像。
 - [ ] 在 8 卡常驻模型服务（`--backend serve`）上原生支持 `2+2 / 3+3 / 4+4` + `LBH-2D` 双采样。
 - [ ] Realita 智能体 `<d>[Language] ...</d>` 语音标签直透与多卡分镜编排。
@@ -395,7 +356,7 @@ RH-H3-Infinite/
 
 ## 引用
 
-若本项目或 SM120 内核套件对您的研究或工程落地有所帮助，欢迎引用：
+若本项目或 RTX 5090 PCIe Switch 内核套件对您的研究或工程落地有所帮助，欢迎引用：
 
 ```bibtex
 @article{runninghub2026rhh3infinite,
@@ -410,7 +371,7 @@ RH-H3-Infinite/
 
 ## 许可协议与第三方声明
 
-- **本仓库源码与全部自研 SM120 内核（`rh_infinite/`、`kernels/`、`configs/`、`examples/`、`docs/`）**：采用 **[Apache License 2.0](./LICENSE)** 开源。
+- **本仓库源码与全部自研 RTX 5090 内核（`rh_infinite/`、`kernels/`、`configs/`、`examples/`、`docs/`）**：采用 **[Apache License 2.0](./LICENSE)** 开源。
 - **内置 NVIDIA TensorRT-LLM `deco_attention`**：位于 `third_party/deco_attention/`，遵循 **[Apache License 2.0](./third_party/deco_attention/LICENSE)**（版权归 NVIDIA Corporation &amp; Affiliates 所有）。
 - **上游底座模型权重（独立协议）**：本仓库**不分发** **MiniMax-H3** 与 **SenseNova-Realita V1.0** 等任何模型权重，请按需从官方渠道下载并遵守各自上游模型许可协议。
 

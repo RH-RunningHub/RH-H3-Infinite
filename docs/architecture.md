@@ -1,54 +1,15 @@
 # RH-H3-Infinite System Architecture
 
-**RH-H3-Infinite** is an open-source, unified NVIDIA Blackwell (`sm_120`, CUDA 13.0+) platform for **real-time interactive audio-video livestreaming** and **unbounded single-GPU long-video cinema generation**. It consolidates two complementary foundation-model execution paradigms behind one shared SM120 kernel foundation, one decoupled persistent model server, one bilingual live agent, and one unified Demo Web Studio:
+**RH-H3-Infinite** is an open-source dual-engine platform **engineered specifically for `1× / 4× / 8× NVIDIA RTX 5090 (32 GiB)` on PCIe Gen5 Switch servers without NVLink** (CUDA 13.0+, compiled with `-arch=sm_120` — **not** a generic SM120 / Blackwell compatibility claim). It consolidates two complementary foundation-model execution paradigms behind one RTX 5090 kernel foundation, one decoupled persistent model server, one bilingual live agent, and one unified Demo Web Studio:
 
-1. **RH-H3 Infinite** (`rh_infinite/h3_infinite/`): Stateless bidirectional full-window 33B audio-video DiT (`MiniMax-H3` + `exp4c_g080` LoRA), supporting 8/4/1-GPU live streaming and 1-GPU bounded-VRAM Seam-Zero Two-Pass (`2+2` / `3+3` / `4+4` + true 1080p) `9+3` Cinema.
-2. **SenseNova-Realita SM120** (`rh_infinite/realita/`): Causal chunked-streaming 33B audio-video forcing model (`SenseNova-Realita V1.0`), supporting 4-GPU (`25.07–26.25 fps`) and 8-GPU (`32.83–34.95 fps`) true 768p real-time live streaming plus 1-GPU `5s–60s` continuous generation.
+1. **RH-H3 Infinite** (`rh_infinite/h3_infinite/`): Stateless bidirectional full-window 33B audio-video DiT (`MiniMax-H3` + `exp4c_g080` LoRA), supporting 8/4/1× RTX 5090 live streaming and 1× RTX 5090 bounded-VRAM Seam-Zero Two-Pass (`2+2` / `3+3` / `4+4` + true 1080p) `9+3` Cinema.
+2. **SenseNova-Realita** (`rh_infinite/realita/`): Causal chunked-streaming 33B audio-video forcing model (`SenseNova-Realita V1.0`), supporting 4× RTX 5090 (`25.07–26.25 fps`) and 8× RTX 5090 (`32.83–34.95 fps`) true 768p real-time live streaming plus 1× RTX 5090 `5s–60s` continuous generation.
 
 ---
 
-## 1. Five-Pillar Architecture
+## 1. Five-Pillar Architecture on RTX 5090 PCIe Gen5 Switch
 
-```mermaid
-flowchart TB
-    subgraph P5["Pillar 5: Unified CLI & Bilingual Demo Web Studio (rh_infinite/cli.py + demo_web/)"]
-        WEB["Bilingual Demo Web Studio (ZH / EN)\nLive Studio | Cinema & Single-GPU Output\nEngine Switch: RH-H3 Infinite <-> SenseNova-Realita"]
-        CLI["Unified CLI (rh-infinite)\nserve | live | cinema | generate | web | quantize | build-kernels | doctor | download"]
-        EGRESS["Fault-Isolated Multi-Sink Egress (common/egress/)\nSingle NVENC H.264 + 48 kHz AAC -> MSE / OBS / RTMP / RTMPS / SRT / HLS / MP4"]
-    end
-
-    subgraph P34["Pillars 3 & 4: Dual-Engine Execution & Shared Live Agent"]
-        direction LR
-        subgraph P3["Pillar 3: RH-H3 Infinite (rh_infinite/h3_infinite/)"]
-            H3_LIVE["H3 Live (live/)\n- 8-GPU TP4xCP2 (768p RTF 0.966)\n- 4-GPU TP4xCP1 (Single PCIe Switch)\n- 1-GPU Buffered Streaming (24-32G)"]
-            H3_1G["H3 Single-GPU & Cinema (single_gpu/ + cinema/)\n- Seam-Zero Two-Pass: 2+2 / 3+3 / 4+4 + 1080p\n- Pure-PyTorch LBH-2D Upscaler\n- MasterDirector v4.1 (9+3 + Cross-CUT 2-Ref)"]
-        end
-        subgraph P4["Pillar 4: SenseNova-Realita SM120 (rh_infinite/realita/)"]
-            R_LIVE["Realita Live (live/)\n- 8-GPU TP4xCP2 + Switch-Aware 8-GPU VAE (32.8-35.0 fps)\n- 4-GPU TP4xCP1 + 4-GPU VAE (25.1-26.3 fps @ 500 W)"]
-            R_1G["Realita Single-GPU Output (single_gpu/)\n- 1-Pass NVFP4 + b4_4fwd + DecoCompact\n- 5s / 15s / 30s / 60s (60s 768p in 258.8s; 544p in 137.4s)"]
-        end
-        AGENT["Shared Bilingual Live Agent (rh_infinite/agent/)\nHostPackage v2 | LiveEvolutionBrain | MobilityPlanner | RealitaAgent"]
-    end
-
-    subgraph P2["Pillar 2: Unified Decoupled Model Server (rh_infinite/serve/)"]
-        SRV["Persistent Resident Server (/v1/* + /dev/shm Zero-Copy IPC)\n0.5s Client Attach | DynamicCanvasManager | HandleStore | CooperativeLease\nEngineAdapter Registry: H3Adapter | RealitaAdapter (8 / 4 / 1 GPU)"]
-    end
-
-    subgraph P1["Pillar 1: Shared Blackwell SM120 Kernels (kernels/ + third_party/)"]
-        K_H3["H3 NVFP4 & Native CUDA (19 .so)\nNVFP4-RHT16 GEMM | TP4xCP2/CP1 | CP2 DeCo-FP8 Dense & Sparse\nTP8 Qwen3-VL | Dynamic VAE IO/Geom | OpenMP CPU Deflicker"]
-        K_R["Realita & Shared Qwen TP4 CUDA (3 .so)\nlibrealita_nvfp4.so | librealita_fused_ops.so | libqwen_tp4_ops.so"]
-        K_TP["third_party/deco_attention (Apache-2.0)\nNVIDIA TensorRT-LLM SM120 tcgen05 CuTe-DSL FP8-PV Primitives"]
-    end
-
-    WEB --> AGENT
-    CLI --> H3_LIVE & H3_1G & R_LIVE & R_1G
-    AGENT --> H3_LIVE & R_LIVE
-    H3_LIVE & R_LIVE --> EGRESS
-    H3_LIVE & H3_1G & R_LIVE & R_1G --> SRV
-    SRV --> K_H3 & K_R & K_TP
-    H3_1G -. "Direct 1-GPU (--backend 1gpu)" .-> K_H3
-    R_1G -. "Direct 1-GPU (--gpus 1)" .-> K_R
-```
+<p align="center"><img src="./assets/architecture_en.png" alt="RH-H3-Infinite 5-Pillar Architecture for RTX 5090 PCIe Gen5 Switch" width="100%" /></p>
 
 ### Strict Acyclic Dependency Graph
 
