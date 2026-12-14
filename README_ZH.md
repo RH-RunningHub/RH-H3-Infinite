@@ -4,15 +4,7 @@
 
 <div align="center">
 
-<p align="center">
-  <a href="https://www.runninghub.cn">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/runninghub_logo_dark.svg" />
-      <source media="(prefers-color-scheme: light)" srcset="./docs/assets/runninghub_logo_light.svg" />
-      <img alt="RunningHub" src="./docs/assets/runninghub_logo_light.svg" width="240" height="42" />
-    </picture>
-  </a>
-</p>
+<p align="center"><a href="https://www.runninghub.cn"><img src="./docs/assets/runninghub_logo.png" alt="RunningHub" width="260" height="58" /></a></p>
 
 <h1>RH-H3-Infinite</h1>
 
@@ -20,7 +12,7 @@
 
 <p><b>RH-H3 无限</b>（8/4/1 卡直播 + 单卡 <code>2+2 / 3+3 / 4+4</code> 无缝 <code>9+3</code> 影视） &nbsp;·&nbsp; <b>商汤 SenseNova-Realita SM120</b>（4 卡 <code>25–26 fps</code> / 8 卡 <code>33–35 fps</code> 真 768p 实时直播 + 单卡 <code>5s–60s</code>）</p>
 
-<p align="center"><a href="./LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License: Apache-2.0" height="20" /></a>&nbsp;<a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.11%2B-3776AB.svg" alt="Python 3.11+" height="20" /></a>&nbsp;<a href="https://developer.nvidia.com/cuda-toolkit"><img src="https://img.shields.io/badge/CUDA-13.0%20%7C%20SM120-76B900.svg" alt="CUDA 13.0 SM120" height="20" /></a>&nbsp;<a href="https://modelscope.cn/organization/RunningHubAI"><img src="https://img.shields.io/badge/ModelScope-%E6%A8%A1%E5%9E%8B%E5%BA%93-624AFF.svg" alt="ModelScope" height="20" /></a>&nbsp;<a href="https://huggingface.co/RunningHubAI"><img src="https://img.shields.io/badge/%F0%9F%A4%97%20Hugging%20Face-Models-FFD21E.svg" alt="Hugging Face" height="20" /></a></p>
+<p align="center"><a href="https://opensource.org/licenses/Apache-2.0"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License: Apache-2.0" height="20" /></a>&nbsp;<a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.11%2B-3776AB.svg" alt="Python 3.11+" height="20" /></a>&nbsp;<a href="https://developer.nvidia.com/cuda-toolkit"><img src="https://img.shields.io/badge/CUDA-13.0%20%7C%20SM120-76B900.svg" alt="CUDA 13.0 SM120" height="20" /></a>&nbsp;<a href="https://modelscope.cn/organization/RunningHubAI"><img src="https://img.shields.io/badge/ModelScope-%E6%A8%A1%E5%9E%8B%E5%BA%93-624AFF.svg" alt="ModelScope" height="20" /></a>&nbsp;<a href="https://huggingface.co/RunningHubAI"><img src="https://img.shields.io/badge/%F0%9F%A4%97%20Hugging%20Face-Models-FFD21E.svg" alt="Hugging Face" height="20" /></a></p>
 
 <p>
   <a href="#效果展示">效果展示</a> ·

@@ -4,15 +4,7 @@
 
 <div align="center">
 
-<p align="center">
-  <a href="https://www.runninghub.ai">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/runninghub_logo_dark.svg" />
-      <source media="(prefers-color-scheme: light)" srcset="./docs/assets/runninghub_logo_light.svg" />
-      <img alt="RunningHub" src="./docs/assets/runninghub_logo_light.svg" width="240" height="42" />
-    </picture>
-  </a>
-</p>
+<p align="center"><a href="https://www.runninghub.ai"><img src="./docs/assets/runninghub_logo.png" alt="RunningHub" width="260" height="58" /></a></p>
 
 <h1>RH-H3-Infinite</h1>
 
@@ -20,7 +12,7 @@
 
 <p><b>RH-H3 Infinite</b> (8/4/1-GPU Live &amp; 1-GPU <code>2+2 / 3+3 / 4+4</code> Seam-Zero <code>9+3</code> Cinema) &nbsp;·&nbsp; <b>SenseNova-Realita SM120</b> (4-GPU <code>25–26 fps</code> &amp; 8-GPU <code>33–35 fps</code> True 768p Live + 1-GPU <code>5s–60s</code>)</p>
 
-<p align="center"><a href="./LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License: Apache-2.0" height="20" /></a>&nbsp;<a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.11%2B-3776AB.svg" alt="Python 3.11+" height="20" /></a>&nbsp;<a href="https://developer.nvidia.com/cuda-toolkit"><img src="https://img.shields.io/badge/CUDA-13.0%20%7C%20SM120-76B900.svg" alt="CUDA 13.0 SM120" height="20" /></a>&nbsp;<a href="https://huggingface.co/RunningHubAI"><img src="https://img.shields.io/badge/%F0%9F%A4%97%20Hugging%20Face-Models-FFD21E.svg" alt="Hugging Face" height="20" /></a>&nbsp;<a href="https://modelscope.cn/organization/RunningHubAI"><img src="https://img.shields.io/badge/ModelScope-Models-624AFF.svg" alt="ModelScope" height="20" /></a></p>
+<p align="center"><a href="https://opensource.org/licenses/Apache-2.0"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License: Apache-2.0" height="20" /></a>&nbsp;<a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.11%2B-3776AB.svg" alt="Python 3.11+" height="20" /></a>&nbsp;<a href="https://developer.nvidia.com/cuda-toolkit"><img src="https://img.shields.io/badge/CUDA-13.0%20%7C%20SM120-76B900.svg" alt="CUDA 13.0 SM120" height="20" /></a>&nbsp;<a href="https://huggingface.co/RunningHubAI"><img src="https://img.shields.io/badge/%F0%9F%A4%97%20Hugging%20Face-Models-FFD21E.svg" alt="Hugging Face" height="20" /></a>&nbsp;<a href="https://modelscope.cn/organization/RunningHubAI"><img src="https://img.shields.io/badge/ModelScope-Models-624AFF.svg" alt="ModelScope" height="20" /></a></p>
 
 <p>
   <a href="#visual-showcase">Showcase</a> ·
