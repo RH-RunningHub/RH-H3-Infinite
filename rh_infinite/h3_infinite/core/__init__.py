@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 __all__ = [
+    "H3_SINGLE_FP4_FORMAT",
     "H3ConditionEncoder",
+    "H3SingleFP4Resident",
     "LiveQwen4GPUEncoder",
     "LiveQwenTPEncoder",
+    "MergedLoRAAdapterStub",
     "Official8GPUFP8LivestreamDecoder",
     "OfficialFP8LivestreamDecoder",
     "OmniRefSlotSetup",
@@ -13,13 +16,33 @@ __all__ = [
     "RowwiseFP8VAEBlock",
     "SingleGPURowwiseFP8VAE",
     "TWO_PASS_TIERS",
+    "export_h3_single_fp4",
     "h3_window_spec",
+    "is_h3_single_fp4",
+    "load_h3_single_fp4_multi_gpu",
+    "resolve_h3_single_fp4_file",
     "sample_omni_window",
+    "slice_nvfp4_gather",
+    "slice_nvfp4_row",
     "two_pass_tier_spec",
 ]
 
 
 def __getattr__(name: str):
+    if name in (
+        "H3_SINGLE_FP4_FORMAT",
+        "H3SingleFP4Resident",
+        "MergedLoRAAdapterStub",
+        "export_h3_single_fp4",
+        "is_h3_single_fp4",
+        "load_h3_single_fp4_multi_gpu",
+        "resolve_h3_single_fp4_file",
+        "slice_nvfp4_gather",
+        "slice_nvfp4_row",
+    ):
+        from . import fp4_checkpoint as _m
+
+        return getattr(_m, name)
     if name == "H3ConditionEncoder":
         from .encoder import H3ConditionEncoder
 

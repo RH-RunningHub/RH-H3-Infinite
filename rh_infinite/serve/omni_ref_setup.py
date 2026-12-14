@@ -369,8 +369,10 @@ def sample_omni_window(
     AUDIO_SIGMAS = deps["AUDIO_SIGMAS"]
 
     with torch.inference_mode():
-        dit.set_stage("coarse")
-        adapter.strength = 1.0
+        if hasattr(dit, "set_stage"):
+            dit.set_stage("coarse")
+        if adapter is not None:
+            adapter.strength = 1.0
         stack.reset_request()
         dit.model.transformer_blocks = torch.nn.ModuleList([stack])
 

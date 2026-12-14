@@ -13,7 +13,7 @@
 flowchart TB
     subgraph P5["Pillar 5: Unified CLI & Bilingual Demo Web Studio (rh_infinite/cli.py + demo_web/)"]
         WEB["Bilingual Demo Web Studio (ZH / EN)\nLive Studio | Cinema & Single-GPU Output\nEngine Switch: RH-H3 Infinite <-> SenseNova-Realita"]
-        CLI["Unified CLI (rh-infinite)\nserve | live | cinema | generate | web | build-kernels | doctor | download"]
+        CLI["Unified CLI (rh-infinite)\nserve | live | cinema | generate | web | quantize | build-kernels | doctor | download"]
         EGRESS["Fault-Isolated Multi-Sink Egress (common/egress/)\nSingle NVENC H.264 + 48 kHz AAC -> MSE / OBS / RTMP / RTMPS / SRT / HLS / MP4"]
     end
 
@@ -110,7 +110,7 @@ Naive cross-GPU `.copy_()` from Switch-1 GPUs (`4–7`) to GPU `0` triggers host
 
 ## 3. Pillar 2: Unified Decoupled Model Server (`rh_infinite/serve/`)
 
-Loading a 33B NVFP4 DiT + 50-layer Qwen3-VL conditioner + parallel FP8/NVFP4 VAE takes `~60–90 s`. `rh_infinite/serve/` decouples weight residency from lightweight drivers and web clients:
+Loading a 33B NVFP4 DiT (`2.38–5.44 s` from the universal single-file NVFP4 checkpoints) + 50-layer Qwen3-VL conditioner + parallel FP8/NVFP4 VAE takes `~42–55 s` end-to-end (`49.7 s` on 8-GPU H3 vs. `89.9 s` legacy). `rh_infinite/serve/` decouples weight residency from lightweight drivers and web clients:
 
 - **EngineAdapter Registry (`serve/adapters/`)**: Both `H3Adapter` (`8/4/1 GPU`) and `RealitaAdapter` (`8/4/1 GPU`) plug into one HTTP (`/v1/*`) + zero-copy POSIX `/dev/shm` daemon (`serve/daemon.py`), giving clients **`~0.5 s` hot attach** with zero model reload.
 - **Zero-Copy `/dev/shm` Ring Pool (`serve/protocol.py`)**: Pooled fixed-slot shared memory passes decoded RGB frames and stereo 32 kHz / 48 kHz audio arrays between daemon and drivers without pickling or socket copies, with automatic fallback for oversized buffers.

@@ -31,7 +31,7 @@ from rh_infinite.realita.core.compat import (
     require_sensenova_realita,
     resolve_h3_model_dir,
     resolve_realita_model_dir,
-    resolve_realita_nvfp4_dir,
+    resolve_realita_transformer_dir,
 )
 from rh_infinite.realita.live.driver import (
     _load_audio_32k_stereo,
@@ -237,7 +237,7 @@ class RealitaSingleGPUConfig:
     def resolved_quant_dir(self) -> Path:
         if self.quant_dir is not None and str(self.quant_dir).strip():
             return Path(self.quant_dir).expanduser().resolve()
-        return resolve_realita_nvfp4_dir()
+        return resolve_realita_transformer_dir()
 
     def resolved_h3_root(self) -> Path:
         if self.h3_root is not None and str(self.h3_root).strip():
@@ -274,7 +274,7 @@ class RealitaSingleGPURunner:
         from diffusers.models.autoencoders.vae import DiagonalGaussianDistribution
         from PIL import Image
 
-        from rh_infinite.realita.core.qwen_encoder import Qwen3VLSingleGPUEncoder
+        from rh_infinite.realita.core.qwen_encoder import create_realita_qwen_encoder
         from rh_infinite.realita.core.unified_engine import build_adaptive_ref_geoms
 
         pack_mod = require_sensenova_realita("packing")
@@ -344,38 +344,25 @@ class RealitaSingleGPURunner:
         g_prompt = _build_default_global_prompt(g_prompt_raw, len(pil_refs), has_ref_audio, width, height)
         m_prompt = (rcfg.prompt or "").strip() or "A person smiles naturally while facing the camera."
 
-        # 0A. Qwen3-VL 50-layer text + vision prompt encoding (stage-streaming NVFP4/FP8 preferred, CPU fallback)
-        pp4_ok = (quant_dir / "qwen3vl_50l_nvfp4_pp4" / "qwen_nvfp4_pp4_manifest.json").is_file()
-        fp8_ok = (quant_dir / "qwen3vl_50l_fp8" / "qwen_fp8_manifest.json").is_file()
-        if pp4_ok or fp8_ok:
-            qwen = Qwen3VLSingleGPUEncoder(quant_root=quant_dir, h3_root=h3_root, device=dev_idx)
-            try:
-                g_emb, g_tags = qwen.encode_reference_prompt(g_prompt, pil_refs, 1 if has_ref_audio else 0)
-                m_emb, m_tags = qwen.encode_text(m_prompt)
-                g_emb_cpu = g_emb.to(torch.bfloat16).cpu()
-                g_tags_cpu = g_tags.long().cpu()
-                m_emb_cpu = m_emb.to(torch.bfloat16).cpu()
-                m_tags_cpu = m_tags.long().cpu()
-            finally:
+        # 0A. Qwen3-VL 50-layer text + vision prompt encoding
+        # Uses optional REALITA_QWEN_NVFP4_DIR (stage-streaming NVFP4/FP8 ~3.8 GiB) or cleanly falls back to
+        # H3_MODEL_DIR/text_encoder on CPU (zero REALITA_MODEL_DIR required!).
+        del realita_model_dir
+        qwen = create_realita_qwen_encoder(devs=(dev_idx,), h3_root=h3_root, quant_root=quant_dir)
+        try:
+            g_emb, g_tags = qwen.encode_reference_prompt(g_prompt, pil_refs, 1 if has_ref_audio else 0)
+            m_emb, m_tags = qwen.encode_text(m_prompt)
+            g_emb_cpu = g_emb.to(torch.bfloat16).cpu()
+            g_tags_cpu = g_tags.long().cpu()
+            m_emb_cpu = m_emb.to(torch.bfloat16).cpu()
+            m_tags_cpu = m_tags.long().cpu()
+        finally:
+            if hasattr(qwen, "close"):
                 qwen.close()
-                del qwen
-                gc.collect()
+            del qwen
+            gc.collect()
+            if torch.cuda.is_available():
                 torch.cuda.empty_cache()
-        else:
-            # Safe CPU fallback using upstream SenseNova-Realita PromptEncoder (avoids 65GB BF16 GPU OOM)
-            te_mod = require_sensenova_realita("models.text_encoder")
-            pe_src = realita_model_dir if (realita_model_dir / "text_encoder").is_dir() else h3_root
-            enc = te_mod.PromptEncoder(str(pe_src), device=torch.device("cpu"))
-            try:
-                g_emb, g_tags = enc.encode_reference_prompt(g_prompt, pil_refs, 1 if has_ref_audio else 0)
-                m_emb, m_tags = enc.encode_text(m_prompt)
-                g_emb_cpu = g_emb.to(torch.bfloat16).cpu()
-                g_tags_cpu = g_tags.long().cpu()
-                m_emb_cpu = m_emb.to(torch.bfloat16).cpu()
-                m_tags_cpu = m_tags.long().cpu()
-            finally:
-                del enc
-                gc.collect()
 
         # 0B. Encode reference images (Video VAE encoder only) & optional audio (Audio VAE encoder only)
         ref_v_chunks: list[torch.Tensor] = []
@@ -910,7 +897,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--vae-precision", type=str, default="nvfp4", choices=("nvfp4", "fp8"))
     ap.add_argument("--device", type=int, default=0)
     ap.add_argument("--seed", type=int, default=42)
-    ap.add_argument("--quant-dir", type=Path, default=None)
+    ap.add_argument(
+        "--quant-dir",
+        type=Path,
+        default=None,
+        help="Override REALITA_NVFP4_PATH (single .safetensors) or legacy REALITA_NVFP4_DIR",
+    )
     ap.add_argument("--h3-root", type=Path, default=None)
     return ap
 

@@ -22,10 +22,15 @@ import yaml
 from .env_loader import get_llm_env, resolve_repo_root
 from .kernel_loader import (
     CONFIGS_DIR,
+    DEFAULT_H3_NVFP4_FILENAME,
+    DEFAULT_REALITA_NVFP4_FILENAME,
     REPO_ROOT,
     SKILLS_DIR,
     resolve_adapter_dir,
+    resolve_h3_nvfp4_path,
     resolve_model_root,
+    resolve_realita_nvfp4_path,
+    resolve_realita_qwen_nvfp4_dir,
 )
 
 BUCKET_SPECS: dict[str, dict[str, int]] = {
@@ -106,6 +111,9 @@ def _resolve_repo_path(raw: str | Path) -> Path:
 
 @dataclass
 class PathsConfig:
+    h3_nvfp4_path: str = f"./models/{DEFAULT_H3_NVFP4_FILENAME}"
+    realita_nvfp4_path: str = f"./models/{DEFAULT_REALITA_NVFP4_FILENAME}"
+    realita_qwen_nvfp4_dir: str = ""
     h3_model_dir: str = "./models/MiniMax-H3"
     h3_int8c_dir: str = ""
     h3_lora_path: str = "./checkpoints/release_v1"
@@ -135,6 +143,15 @@ class PathsConfig:
     def outputs_root(self) -> str:
         return self.output_dir
 
+    def h3_nvfp4_file(self) -> Path:
+        return resolve_h3_nvfp4_path(self.h3_nvfp4_path or None)
+
+    def realita_nvfp4_file(self) -> Path:
+        return resolve_realita_nvfp4_path(self.realita_nvfp4_path or None)
+
+    def realita_qwen_nvfp4_path(self) -> Path | None:
+        return resolve_realita_qwen_nvfp4_dir(self.realita_qwen_nvfp4_dir or None)
+
     def model_root_path(self) -> Path:
         return _resolve_repo_path(self.h3_model_dir)
 
@@ -150,7 +167,7 @@ class PathsConfig:
     def realita_model_path(self) -> Path:
         return _resolve_repo_path(self.realita_model_dir)
 
-    def realita_nvfp4_path(self) -> Path:
+    def realita_nvfp4_dir_path(self) -> Path:
         return _resolve_repo_path(self.realita_nvfp4_dir)
 
     def kernel_build_path(self) -> Path:
@@ -301,13 +318,17 @@ class StudioConfig:
                     c["url"] = redact_url(str(c["url"]))
                 clean_list.append(c)
             d["egress"][key] = clean_list
+        qwen_nvfp4 = self.paths.realita_qwen_nvfp4_path()
         d["resolved_paths"] = {
+            "h3_nvfp4_path": str(self.paths.h3_nvfp4_file()),
+            "realita_nvfp4_path": str(self.paths.realita_nvfp4_file()),
+            "realita_qwen_nvfp4_dir": str(qwen_nvfp4) if qwen_nvfp4 is not None else "",
             "h3_model_dir": str(self.paths.model_root_path()),
             "h3_int8c_dir": str(self.paths.dit_base_file()) if self.paths.dit_base_file() else "",
             "h3_lora_path": str(self.paths.adapter_path()),
             "h3_upscaler_path": str(self.paths.upscaler_path()),
             "realita_model_dir": str(self.paths.realita_model_path()),
-            "realita_nvfp4_dir": str(self.paths.realita_nvfp4_path()),
+            "realita_nvfp4_dir": str(self.paths.realita_nvfp4_dir_path()),
             "kernel_build_dir": str(self.paths.kernel_build_path()),
             "assets_root": str(self.paths.assets_path()),
             "output_dir": str(self.paths.outputs_path()),
@@ -344,6 +365,9 @@ def _env_overrides() -> dict[str, Any]:
     ov: dict[str, Any] = {}
     env_map: list[tuple[str, str, str, Any]] = [
         # Canonical `.env.example` keys (higher priority listed after legacy aliases)
+        ("H3_NVFP4_PATH", "paths", "h3_nvfp4_path", str),
+        ("REALITA_NVFP4_PATH", "paths", "realita_nvfp4_path", str),
+        ("REALITA_QWEN_NVFP4_DIR", "paths", "realita_qwen_nvfp4_dir", str),
         ("H3_MODEL_ROOT", "paths", "h3_model_dir", str),
         ("H3_MODEL_DIR", "paths", "h3_model_dir", str),
         ("H3_DIT_BASE_PATH", "paths", "h3_int8c_dir", str),

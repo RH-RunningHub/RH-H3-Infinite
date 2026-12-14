@@ -393,7 +393,8 @@ def _sample_omni_window_impl(
 
     n_gpus = int(getattr(dit, "n_gpus", 8))
     dit.set_stage("coarse")
-    adapter.strength = 1.0
+    if adapter is not None:
+        adapter.strength = 1.0
     stack.reset_request()
     dit.model.transformer_blocks = torch.nn.ModuleList([stack])
 

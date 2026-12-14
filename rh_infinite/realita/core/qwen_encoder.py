@@ -23,9 +23,45 @@ from safetensors import safe_open
 
 from kernels._lib_resolver import resolve_kernel_so
 
-from .compat import require_sensenova_realita, resolve_h3_model_dir, resolve_realita_nvfp4_dir
+from .compat import (
+    require_sensenova_realita,
+    resolve_h3_model_dir,
+    resolve_realita_nvfp4_dir,
+    resolve_realita_qwen_nvfp4_dir,
+)
 from .cp2_transformer_sm120 import _peer_copy_async
 from .nvfp4_ops import _check, _lib as _nvfp4_lib
+
+
+def _find_qwen_manifest_dir(
+    explicit_root: str | Path | None,
+    manifest_name: str,
+    subdir_name: str,
+) -> Path | None:
+    """Locate a pre-quantized Qwen3-VL directory containing `manifest_name` (checks `REALITA_QWEN_NVFP4_DIR`)."""
+    candidates: list[Path] = []
+    if explicit_root is not None and str(explicit_root).strip():
+        p = Path(explicit_root).expanduser()
+        if p.is_file():
+            p = p.parent
+        candidates.extend([p, p / subdir_name])
+    env_qwen = resolve_realita_qwen_nvfp4_dir()
+    if env_qwen is not None:
+        candidates.extend([env_qwen, env_qwen / subdir_name, env_qwen.parent / subdir_name])
+    legacy = resolve_realita_nvfp4_dir()
+    candidates.extend([legacy, legacy / subdir_name])
+    seen: set[Path] = set()
+    for c in candidates:
+        try:
+            rc = c.resolve()
+        except Exception:
+            rc = c
+        if rc in seen:
+            continue
+        seen.add(rc)
+        if (rc / manifest_name).is_file():
+            return rc
+    return None
 
 _QLIB = None
 
@@ -230,7 +266,13 @@ class Qwen3VLNVFP4PP4Encoder4GPU:
         ) = _import_qwen_transformers()
 
         t0 = time.perf_counter()
-        self.model_dir = Path(model_dir) if model_dir is not None else (resolve_realita_nvfp4_dir() / "qwen3vl_50l_nvfp4_pp4")
+        resolved_pp4 = _find_qwen_manifest_dir(model_dir, "qwen_nvfp4_pp4_manifest.json", "qwen3vl_50l_nvfp4_pp4")
+        if resolved_pp4 is not None:
+            self.model_dir = resolved_pp4
+        elif model_dir is not None:
+            self.model_dir = Path(model_dir)
+        else:
+            self.model_dir = resolve_realita_nvfp4_dir() / "qwen3vl_50l_nvfp4_pp4"
         self.h3_root = Path(h3_root) if h3_root is not None else resolve_h3_model_dir()
         self.devs = tuple(int(d) for d in devs)
         assert len(self.devs) == 4
@@ -639,7 +681,13 @@ class Qwen3VLNVFP4TP4Encoder:
         ) = _import_qwen_transformers()
 
         t0 = time.perf_counter()
-        self.nvfp4_dir = Path(nvfp4_dir) if nvfp4_dir is not None else (resolve_realita_nvfp4_dir() / "qwen3vl_50l_nvfp4_tp4")
+        resolved_tp4 = _find_qwen_manifest_dir(nvfp4_dir, "qwen_nvfp4_manifest.json", "qwen3vl_50l_nvfp4_tp4")
+        if resolved_tp4 is not None:
+            self.nvfp4_dir = resolved_tp4
+        elif nvfp4_dir is not None:
+            self.nvfp4_dir = Path(nvfp4_dir)
+        else:
+            self.nvfp4_dir = resolve_realita_nvfp4_dir() / "qwen3vl_50l_nvfp4_tp4"
         self.h3_root = Path(h3_root) if h3_root is not None else resolve_h3_model_dir()
         self.devs = tuple(int(d) for d in devs)
         assert len(self.devs) == 4, f"Expected 4 GPUs, got {self.devs}"
@@ -1010,7 +1058,13 @@ class Qwen3VLFP8Encoder4GPU:
         self._apply_rope = apply_rotary_pos_emb
 
         t0 = time.perf_counter()
-        self.fp8_dir = Path(fp8_dir) if fp8_dir is not None else (resolve_realita_nvfp4_dir() / "qwen3vl_50l_fp8")
+        resolved_fp8 = _find_qwen_manifest_dir(fp8_dir, "qwen_fp8_manifest.json", "qwen3vl_50l_fp8")
+        if resolved_fp8 is not None:
+            self.fp8_dir = resolved_fp8
+        elif fp8_dir is not None:
+            self.fp8_dir = Path(fp8_dir)
+        else:
+            self.fp8_dir = resolve_realita_nvfp4_dir() / "qwen3vl_50l_fp8"
         self.h3_root = Path(h3_root) if h3_root is not None else resolve_h3_model_dir()
         self.devs = tuple(int(d) for d in devs)
         assert len(self.devs) == 4, f"Expected 4 GPUs, got {self.devs}"
@@ -1244,23 +1298,22 @@ class Qwen3VLSingleGPUEncoder:
         ) = _import_qwen_transformers()
         self._apply_rope = apply_rotary_pos_emb
 
-        qroot = Path(quant_root) if quant_root is not None else resolve_realita_nvfp4_dir()
-        pp4_dir = qroot if (qroot / "qwen_nvfp4_pp4_manifest.json").is_file() else (qroot / "qwen3vl_50l_nvfp4_pp4")
-        fp8_dir = qroot if (qroot / "qwen_fp8_manifest.json").is_file() else (qroot / "qwen3vl_50l_fp8")
+        pp4_dir = _find_qwen_manifest_dir(quant_root, "qwen_nvfp4_pp4_manifest.json", "qwen3vl_50l_nvfp4_pp4")
+        fp8_dir = _find_qwen_manifest_dir(quant_root, "qwen_fp8_manifest.json", "qwen3vl_50l_fp8")
 
-        if (pp4_dir / "qwen_nvfp4_pp4_manifest.json").is_file():
+        if pp4_dir is not None:
             self.mode = "nvfp4_pp4"
             self.model_dir = pp4_dir
             self.manifest = json.loads((pp4_dir / "qwen_nvfp4_pp4_manifest.json").read_text())
-        elif (fp8_dir / "qwen_fp8_manifest.json").is_file():
+        elif fp8_dir is not None:
             self.mode = "fp8"
             self.model_dir = fp8_dir
             self.manifest = json.loads((fp8_dir / "qwen_fp8_manifest.json").read_text())
         else:
             raise FileNotFoundError(
-                f"Missing quantized Qwen3-VL checkpoints under '{qroot}'. "
-                "Expected 'qwen3vl_50l_nvfp4_pp4/' or 'qwen3vl_50l_fp8/'. "
-                "Generate one with: python -m rh_infinite.realita.core.quantize qwen-pp4"
+                f"Missing quantized Qwen3-VL checkpoints (quant_root={quant_root!r}). "
+                "Set REALITA_QWEN_NVFP4_DIR to your 'qwen3vl_50l_nvfp4_pp4/' directory, "
+                "or use create_realita_qwen_encoder() to fall back to H3_MODEL_DIR/text_encoder."
             )
 
         self.h3_root = Path(h3_root) if h3_root is not None else resolve_h3_model_dir()
@@ -1470,7 +1523,8 @@ class Qwen3VLSingleGPUEncoder:
             return hidden
 
     @torch.inference_mode()
-    def encode_text(self, prompt: str) -> tuple[torch.Tensor, torch.Tensor]:
+    def encode_text(self, prompt: str, *, bucket_len: int = 0) -> tuple[torch.Tensor, torch.Tensor]:
+        del bucket_len
         token_ids = list(self.tokenizer(prompt, add_special_tokens=False)["input_ids"])
         ids_cpu = torch.tensor([token_ids], dtype=torch.long)
         S = ids_cpu.shape[1]
@@ -1538,13 +1592,132 @@ class Qwen3VLSingleGPUEncoder:
                 torch.cuda.empty_cache()
 
 
+class Qwen3VLBF16FallbackEncoder:
+    """Standalone BF16 Qwen3-VL encoder backed by `H3_MODEL_DIR/text_encoder` (zero `REALITA_MODEL_DIR` required).
+
+    Used automatically whenever `REALITA_QWEN_NVFP4_DIR` / pre-quantized Qwen shards are absent.
+    Runs safely on CPU (`dtype=bfloat16`) to avoid 65 GiB GPU OOM while returning tensors on `output_device`.
+    """
+
+    def __init__(
+        self,
+        h3_root: str | Path | None = None,
+        *,
+        device: str | torch.device = "cpu",
+        dtype: torch.dtype = torch.bfloat16,
+        output_device: int | str | torch.device | None = None,
+        cache_size: int = 128,
+    ) -> None:
+        t0 = time.perf_counter()
+        self.h3_root = Path(h3_root).expanduser().resolve() if h3_root is not None else resolve_h3_model_dir()
+        if not (self.h3_root / "text_encoder").is_dir():
+            raise FileNotFoundError(
+                f"Missing Qwen3-VL text_encoder under H3_MODEL_DIR '{self.h3_root}'. "
+                "Set H3_MODEL_DIR to your MiniMax-H3 directory or set REALITA_QWEN_NVFP4_DIR."
+            )
+        self.device = torch.device(device)
+        self.dtype = dtype
+        if output_device is None:
+            self.output_device = self.device
+        elif isinstance(output_device, int):
+            self.output_device = torch.device(f"cuda:{output_device}") if torch.cuda.is_available() else torch.device("cpu")
+        else:
+            self.output_device = torch.device(output_device)
+
+        te_mod = require_sensenova_realita("models.text_encoder")
+        self._enc = te_mod.PromptEncoder(str(self.h3_root), self.dtype, self.device)
+        self._text_cache: OrderedDict[str, tuple[torch.Tensor, torch.Tensor]] = OrderedDict()
+        self._cache_size = int(cache_size)
+        self.load_s = round(time.perf_counter() - t0, 2)
+        print(
+            f"[Qwen3VLBF16FallbackEncoder] Ready from H3_MODEL_DIR/text_encoder ({self.h3_root}) "
+            f"on {self.device} in {self.load_s}s",
+            flush=True,
+        )
+
+    @torch.inference_mode()
+    def encode_text(self, prompt: str, *, bucket_len: int = 0) -> tuple[torch.Tensor, torch.Tensor]:
+        del bucket_len
+        cached = self._text_cache.get(prompt)
+        if cached is not None:
+            self._text_cache.move_to_end(prompt)
+            return cached[0].to(self.output_device, dtype=torch.bfloat16), cached[1].to(self.output_device, dtype=torch.long)
+        embeds, tags = self._enc.encode_text(prompt)
+        emb_cpu = embeds.to(device="cpu", dtype=torch.bfloat16).contiguous()
+        tag_cpu = tags.to(device="cpu", dtype=torch.long).contiguous()
+        self._text_cache[prompt] = (emb_cpu, tag_cpu)
+        while len(self._text_cache) > self._cache_size:
+            self._text_cache.popitem(last=False)
+        return emb_cpu.to(self.output_device), tag_cpu.to(self.output_device)
+
+    @torch.inference_mode()
+    def encode_reference_prompt(
+        self,
+        prompt: str,
+        reference_images: list[Any],
+        num_audio_references: int,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        embeds, tags = self._enc.encode_reference_prompt(prompt, reference_images, num_audio_references)
+        return (
+            embeds.to(self.output_device, dtype=torch.bfloat16).contiguous(),
+            tags.to(self.output_device, dtype=torch.long).contiguous(),
+        )
+
+    def close(self) -> None:
+        self._text_cache.clear()
+        if getattr(self, "_enc", None) is not None:
+            del self._enc
+            self._enc = None
+        gc.collect()
+
+
+def create_realita_qwen_encoder(
+    *,
+    devs: tuple[int, ...] = (0,),
+    h3_root: str | Path | None = None,
+    quant_root: str | Path | None = None,
+    precision: str = "nvfp4",
+) -> Any:
+    """Create the fastest available 50-layer Qwen3-VL encoder for Realita (1 / 4 / 8 GPUs).
+
+    Resolution order:
+      1. Optional pre-quantized `REALITA_QWEN_NVFP4_DIR` (or quantized Qwen dir under `quant_root`)
+         - 4/8 GPUs: `Qwen3VLNVFP4PP4Encoder4GPU` -> `Qwen3VLNVFP4TP4Encoder` -> `Qwen3VLFP8Encoder4GPU`
+         - 1 GPU:    `Qwen3VLSingleGPUEncoder` (stage-streaming NVFP4-PP4 or Rowwise-FP8)
+      2. Standalone `Qwen3VLBF16FallbackEncoder` backed by `H3_MODEL_DIR/text_encoder` (zero `REALITA_MODEL_DIR`!)
+    """
+    dev_t = tuple(int(d) for d in devs)
+    h3_p = Path(h3_root) if h3_root is not None else resolve_h3_model_dir()
+    pp4_dir = _find_qwen_manifest_dir(quant_root, "qwen_nvfp4_pp4_manifest.json", "qwen3vl_50l_nvfp4_pp4")
+    tp4_dir = _find_qwen_manifest_dir(quant_root, "qwen_nvfp4_manifest.json", "qwen3vl_50l_nvfp4_tp4")
+    fp8_dir = _find_qwen_manifest_dir(quant_root, "qwen_fp8_manifest.json", "qwen3vl_50l_fp8")
+
+    if len(dev_t) >= 4:
+        qwen_devs = dev_t[:4]
+        if precision == "fp8" and fp8_dir is not None:
+            return Qwen3VLFP8Encoder4GPU(fp8_dir, h3_root=h3_p, devs=qwen_devs)
+        if pp4_dir is not None:
+            return Qwen3VLNVFP4PP4Encoder4GPU(pp4_dir, h3_root=h3_p, devs=qwen_devs)
+        if tp4_dir is not None:
+            return Qwen3VLNVFP4TP4Encoder(tp4_dir, h3_root=h3_p, devs=qwen_devs)
+        if fp8_dir is not None:
+            return Qwen3VLFP8Encoder4GPU(fp8_dir, h3_root=h3_p, devs=qwen_devs)
+        return Qwen3VLBF16FallbackEncoder(h3_root=h3_p, output_device=dev_t[0])
+
+    if pp4_dir is not None or fp8_dir is not None:
+        return Qwen3VLSingleGPUEncoder(quant_root=(pp4_dir or fp8_dir), h3_root=h3_p, device=dev_t[0])
+    return Qwen3VLBF16FallbackEncoder(h3_root=h3_p, output_device=dev_t[0])
+
+
 # Compatibility alias
 Qwen3VLNVFP4Encoder4GPU = Qwen3VLNVFP4TP4Encoder
 
 __all__ = [
+    "Qwen3VLBF16FallbackEncoder",
     "Qwen3VLFP8Encoder4GPU",
     "Qwen3VLNVFP4Encoder4GPU",
     "Qwen3VLNVFP4PP4Encoder4GPU",
     "Qwen3VLNVFP4TP4Encoder",
     "Qwen3VLSingleGPUEncoder",
+    "create_realita_qwen_encoder",
 ]

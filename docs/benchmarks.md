@@ -135,11 +135,41 @@ All measurements below were collected on an **8× NVIDIA Blackwell RTX 5090 (32 
 
 ---
 
-## 5. Reproduction Commands
+## 5. Universal Single-File NVFP4-RHT16 Checkpoints & Isolated Cold-Load Benchmarks
+
+Both engines share a unified SWIZZLE_32_4_4 tiled NVFP4-RHT16 single-file checkpoint format (`[N//128, K//64, 512]` scale tiles) that slices bit-exactly across `tp_size ∈ {1, 2, 4, 8}` with zero online quantization and zero legacy INT8c / LoRA / 135 GB BF16 dependencies at inference time.
+
+### 5.1 Release Checkpoint Manifest & Verification
+
+| Checkpoint Filename | Exact Size | Tensors | Format & Embedded Metadata | Verified SHA-256 |
+| :--- | :--- | :---: | :--- | :--- |
+| `rh_h3_infinite_exp4c_g080_nvfp4.safetensors` | **`11.67 GiB`** (`12.53 GB`, `12,528,603,744 B`) | `932` | `rh_h3_infinite_nvfp4_rht16_v1` (`do_rht=true`, `lora_merged=true`, Curve-AdaLN + `token_refiner` + `transformer_config_json`) | `26f50280d133f0330defbe8a9389d02112c5e97da9303e73bb825d97e70a32f6` |
+| `sensenova_realita_v1_nvfp4.safetensors` | **`11.91 GiB`** (`12.79 GB`, `12,785,500,428 B`) | `844` | `sensenova_realita_nvfp4_rht16_v1` (`do_rht=true`, embedded `transformer_config_json` + `adaln_b4`/`adaln_std` + all 38 `non_block.*`) | `fd7891f55c82dc2f99ddecadb407620797efd420da0c5b73da6a5a07acb31e5b` |
+
+### 5.2 Strict Single-FP4-Only Isolated E2E Verification (`unset PYTHONPATH`, 22/22 `.so` Built From Scratch)
+
+All 6 GPU runs below executed inside a clean isolated install with `H3_INT8C_DIR`, `H3_LORA_PATH`, `REALITA_MODEL_DIR`, and `REALITA_NVFP4_DIR` explicitly set to nonexistent paths — proving **100% standalone single-file NVFP4 execution** across `1 / 4 / 8` GPUs:
+
+| Isolated Run | GPUs | Single-FP4 DiT Load | Total Boot (vs. Legacy) | Steady Latency & Throughput | Peak VRAM / GPU | Verification |
+| :--- | :---: | :---: | :---: | :--- | :---: | :--- |
+| **H3 1-GPU `2+2` Zero-API-Key Cinema** (`768×1344`) | `1× 5090` | **`2.71 s`** *(base `12.20 GiB`)* | **`6.3–6.7×` faster** *(vs. `17–18.1 s`)* | DiT `31.71 s` (`P1 17.26 s`, `LBH-2D 463.8 ms`, `P2 13.99 s`), VAE `9.29 s` | **`20.12 GiB`** (`< 24 GiB`) | `QA=76.2`, valid AV MP4 |
+| **H3 4-GPU `TP4×CP1` Live** (`768×1344`, 4w) | `4× 5090` | **`2.92 s`** (`0.79 s + 2.13 s`) | **`46.7 s`** *(vs. `73.0 s`, **`-26.3 s`**)* | DiT `7.85 s`, VAE `1.86 s`, E2E `9.94 s` (`RTF 2.34`), `seam_mean 1.61` | `23.73 GiB` | Valid photorealistic AV MP4 |
+| **H3 8-GPU `serve` (`TP4×CP2`)** (`768×1344`, W0+W1) | `8× 5090` | **`5.44 s`** (`0.81 s + 4.63 s`) | **`49.7 s`** (`52.0 s` HTTP vs. `89.9 s`, **`1.8×`**) | W1 `CONTINUE` via `/dev/shm` (`36 ms` IPC): DiT `3.07 s`, VAE `2.12 s`, Qwen `0.14 s` | `15.45–17.20 GiB` | Valid AV + clean SIGTERM |
+| **Realita 1-GPU `Ref2VA`** (`544×960`, 5 s) | `1× 5090` | **`2.38 s`** *(base `10.16 GiB`)* | Zero 135 GB BF16 *(Qwen fallback `0.94 s`)* | DiT `31.20 s` (`3.27 fps`), VAE `11.35 s` (`8.98 fps`), E2E `42.98 s` (`2.37 fps`) | `28.85 GiB` *(VAE `3.29 GiB`)* | Valid photorealistic AV MP4 |
+| **Realita 4-GPU `TP4×CP1` Live** (`640×1152`, 10c) | `4× 5090` | **`2.94 s`** (`4.87–4.90 GiB/GPU`) | **`41.65 s`** total stack | DiT `420.5 ms`, VAE `131.0 ms`, E2E `551.5 ms` (**`30.82 fps`**, `31.9` peak, `RTF 0.753`) | `18.04–19.87 GiB` | Valid photorealistic AV MP4 |
+| **Realita 8-GPU `TP4×CP2` Live** (`768×1344`, 10c) | `8× 5090` | **`4.38 s`** (`3.38 s + 1.0 s` clone) | **`55.06 s`** total stack | Switch-Aware 8-GPU VAE `79.6–108.4 ms`, DiT `549.5 ms` (`475–533 ms` warm), **`24.69 fps`** (`27.6` peak) | `17.64–23.14 GiB` | Valid photorealistic AV MP4 |
+
+---
+
+## 6. Reproduction Commands
 
 ```bash
-# 0. Verify hardware, PCIe topology, all 22 SM120 .so kernels, and weights
-rh-infinite doctor
+# 0. Verify hardware, PCIe topology, all 22 SM120 .so kernels, and single-file NVFP4 weights
+rh-infinite doctor --strict
+
+# 0b. Optional: Reproduce the universal single-file NVFP4 checkpoints from upstream sources
+rh-infinite quantize --engine h3 --output ./models/rh_h3_infinite_exp4c_g080_nvfp4.safetensors
+rh-infinite quantize --engine realita --output ./models/sensenova_realita_v1_nvfp4.safetensors
 
 # 1. Single-GPU RH-H3 Infinite Seam-Zero Two-Pass (2+2 / 3+3 / 4+4, zero API key)
 CUDA_VISIBLE_DEVICES=0 rh-infinite cinema \

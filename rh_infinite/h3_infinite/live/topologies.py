@@ -27,10 +27,6 @@ from rh_infinite.common.kernel_loader import configure_persistent_jit_cache, ens
 
 from ..core.omni_ref import (
     HIST_STAB_RAMP,
-    KNOTS_8STEP,
-    SEAM_GRAD_BASE,
-    SEAM_H2_ACTUAL,
-    SEAM_H2_DECLARED,
     OmniRefSlotSetup,
     h3_window_spec,
     sample_omni_window,
@@ -136,49 +132,37 @@ class H3DirectLiveEngine:
         configure_persistent_jit_cache()
         ensure_runtime_paths()
         t0 = time.perf_counter()
+        from ..core.fp4_checkpoint import is_h3_single_fp4, load_h3_single_fp4_multi_gpu, resolve_h3_single_fp4_file
+
+        cfg_fp4_cand = self.cfg.paths.h3_nvfp4_file() if hasattr(self.cfg.paths, "h3_nvfp4_file") else None
+        fp4_file = cfg_fp4_cand if is_h3_single_fp4(cfg_fp4_cand) else resolve_h3_single_fp4_file(None)
+
         if self.n_gpus == 1:
             from ..single_gpu.two_pass import H3TwoPassEngine
 
             self._single_engine = H3TwoPassEngine(
                 model_root=self.cfg.paths.model_root_path(),
+                fp4_path=fp4_file,
                 device=0,
             )
             print(
                 f"[H3DirectLiveEngine] Initialized 1-GPU buffered_streaming engine "
-                f"(realtime_capable=False) in {time.perf_counter() - t0:.2f}s",
+                f"(realtime_capable=False, single_fp4={fp4_file is not None}) in {time.perf_counter() - t0:.2f}s",
                 flush=True,
             )
             return
 
         import torch
-        from kernels.nvfp4_linear.tp4_nvfp4_pipeline import NVFP4WeightStore
 
-        from ..core.dit.h3_chain_runtime import ChainAdapter, ChainResident
-        from ..core.dit.h3_workflow_hot import bind_bounded_frontend
-        from ..core.dit.h3_workflow_lora import WorkflowFactors
         from ..core.dit.live_engine_helpers import (
-            ACTUAL_SIG,
-            AUDIO_SHIFT,
-            AUDIO_SIGMAS,
-            GRAD_BASE,
-            HSIG,
-            LABEL_SIG,
-            VIDEO_SHIFT,
-            VIDEO_SIGMAS,
-            build_minimal_dit_recipe,
-            f32,
-            load_release_adapter,
-            model_time_f32,
             peak_vram_per_gpu,
-            shifted_sigmas,
+            standard_h3_extra_sigmas,
         )
         from ..core.prefix_engine import OnlinePrefixEngine
         from ..core.qwen_live_encoder import LiveQwen4GPUEncoder, LiveQwenTPEncoder
         from ..core.vae_fp8_official import OfficialFP8LivestreamDecoder
 
         h3_root = self.cfg.paths.model_root_path()
-        adapter_dir = self.cfg.paths.adapter_path()
-        dit_base_path = self.cfg.paths.dit_base_file()
 
         avail = torch.cuda.device_count() if torch.cuda.is_available() else 0
         if avail < self.n_gpus:
@@ -186,74 +170,91 @@ class H3DirectLiveEngine:
                 f"H3DirectLiveEngine(gpus={self.n_gpus}, mode={self.topology.mode}) requires {self.n_gpus} CUDA GPUs, found {avail}."
             )
 
-        print(
-            f"[H3DirectLiveEngine] Booting {self.n_gpus}-GPU ({self.topology.mode}) direct live engine...",
-            flush=True,
-        )
-        extra = sorted(
-            set(
-                [
-                    f32(HSIG),
-                    f32(LABEL_SIG),
-                    f32(ACTUAL_SIG),
-                    *GRAD_BASE,
-                    *(f32(x) for x in SEAM_GRAD_BASE),
-                    *(f32(x) for x in SEAM_H2_ACTUAL),
-                    *(f32(x) for x in SEAM_H2_DECLARED),
-                    *shifted_sigmas(VIDEO_SHIFT, KNOTS_8STEP)[:-1],
-                    *shifted_sigmas(AUDIO_SHIFT, KNOTS_8STEP)[:-1],
-                ]
+        extra = standard_h3_extra_sigmas()
+
+        if fp4_file is not None:
+            print(
+                f"[H3DirectLiveEngine] Booting {self.n_gpus}-GPU ({self.topology.mode}) direct live engine "
+                f"from single-file NVFP4 ({fp4_file.name})...",
+                flush=True,
             )
-        )
-        recipe = build_minimal_dit_recipe(extra)
-        rel_pairs, rel_manifest = load_release_adapter(adapter_dir)
-        factors = WorkflowFactors(())
-        dummy_curves = {
-            f"blocks.{i}.adaln_proj.linear": (
+            self.dit, self.adapter, self.wstore = load_h3_single_fp4_multi_gpu(
+                fp4_file,
+                n_gpus=self.n_gpus,
+                extra_sigmas=extra,
+                name=f"h3-live-{self.topology.mode}",
+            )
+        else:
+            from kernels.nvfp4_linear.tp4_nvfp4_pipeline import NVFP4WeightStore
+
+            from ..core.dit.h3_chain_runtime import ChainAdapter, ChainResident
+            from ..core.dit.h3_workflow_hot import bind_bounded_frontend
+            from ..core.dit.h3_workflow_lora import WorkflowFactors
+            from ..core.dit.live_engine_helpers import (
+                AUDIO_SIGMAS,
+                VIDEO_SIGMAS,
+                build_minimal_dit_recipe,
+                f32,
+                load_release_adapter,
+                model_time_f32,
+            )
+
+            adapter_dir = self.cfg.paths.adapter_path()
+            dit_base_path = self.cfg.paths.dit_base_file()
+            print(
+                f"[H3DirectLiveEngine] Booting {self.n_gpus}-GPU ({self.topology.mode}) direct live engine "
+                f"(legacy INT8c+LoRA fallback)...",
+                flush=True,
+            )
+            recipe = build_minimal_dit_recipe(extra)
+            rel_pairs, rel_manifest = load_release_adapter(adapter_dir)
+            factors = WorkflowFactors(())
+            dummy_curves = {
+                f"blocks.{i}.adaln_proj.linear": (
+                    torch.full((16, 8), 1e-4),
+                    torch.full((96768, 16), 1e-4),
+                    torch.zeros(96768),
+                )
+                for i in range(50)
+            }
+            dummy_curves["final_layer.adaln_proj.linear"] = (
                 torch.full((16, 8), 1e-4),
-                torch.full((96768, 16), 1e-4),
-                torch.zeros(96768),
+                torch.full((10752, 16), 1e-4),
+                torch.zeros(10752),
             )
-            for i in range(50)
-        }
-        dummy_curves["final_layer.adaln_proj.linear"] = (
-            torch.full((16, 8), 1e-4),
-            torch.full((10752, 16), 1e-4),
-            torch.zeros(10752),
-        )
-        for tag in ("dasiwa", "eros"):
-            factors.models[tag] = dict(ordinary={}, curves=dummy_curves)
-            factors.records[tag] = dict(sha256="zero-strength-unused", metadata={}, path="unused")
-        factors.models[RELEASE_ADAPTER_TAG] = dict(ordinary=rel_pairs, curves={})
-        factors.records[RELEASE_ADAPTER_TAG] = dict(
-            sha256=rel_manifest["sha256"],
-            metadata=rel_manifest,
-            path=str(adapter_dir / "adapter.safetensors"),
-        )
+            for tag in ("dasiwa", "eros"):
+                factors.models[tag] = dict(ordinary={}, curves=dummy_curves)
+                factors.records[tag] = dict(sha256="zero-strength-unused", metadata={}, path="unused")
+            factors.models[RELEASE_ADAPTER_TAG] = dict(ordinary=rel_pairs, curves={})
+            factors.records[RELEASE_ADAPTER_TAG] = dict(
+                sha256=rel_manifest["sha256"],
+                metadata=rel_manifest,
+                path=str(adapter_dir / "adapter.safetensors"),
+            )
 
-        self.dit = ChainResident(f"h3-live-{self.topology.mode}", h3_root, n_gpus=self.n_gpus).load_workflow(
-            recipe, factors, dit_base_path=dit_base_path
-        )
-        self.dit.prepare_banks()
-        self.dit.optimized = True
-        bind_bounded_frontend(self.dit.model)
-        self.adapter = ChainAdapter(factors, {RELEASE_ADAPTER_TAG: 1.0}, "coarse", shared_a={})
-        self.adapter.mount_native(self.dit)
-        needed = sorted(
-            {model_time_f32(x) for x in (VIDEO_SIGMAS[:-1] + AUDIO_SIGMAS[:-1] + extra)}
-            | {f32(0.999), f32(1.0)}
-        )
-        self.dit.match_rows(self.dit.model.time_embedder(torch.tensor(needed, dtype=torch.float32, device=0)).detach())
+            self.dit = ChainResident(f"h3-live-{self.topology.mode}", h3_root, n_gpus=self.n_gpus).load_workflow(
+                recipe, factors, dit_base_path=dit_base_path
+            )
+            self.dit.prepare_banks()
+            self.dit.optimized = True
+            bind_bounded_frontend(self.dit.model)
+            self.adapter = ChainAdapter(factors, {RELEASE_ADAPTER_TAG: 1.0}, "coarse", shared_a={})
+            self.adapter.mount_native(self.dit)
+            needed = sorted(
+                {model_time_f32(x) for x in (VIDEO_SIGMAS[:-1] + AUDIO_SIGMAS[:-1] + extra)}
+                | {f32(0.999), f32(1.0)}
+            )
+            self.dit.match_rows(self.dit.model.time_embedder(torch.tensor(needed, dtype=torch.float32, device=0)).detach())
 
-        self.wstore = NVFP4WeightStore(self.dit, self.adapter, do_rht=True, n_gpus=self.n_gpus)
-        for k in list(self.dit.store.keys()):
-            if isinstance(k, tuple) and len(k) == 4 and k[0] in ("q", "s"):
-                del self.dit.store[k]
-        self.adapter.fused_parts.clear()
-        gc.collect()
-        for d in range(self.n_gpus):
-            with torch.cuda.device(d):
-                torch.cuda.empty_cache()
+            self.wstore = NVFP4WeightStore(self.dit, self.adapter, do_rht=True, n_gpus=self.n_gpus)
+            for k in list(self.dit.store.keys()):
+                if isinstance(k, tuple) and len(k) == 4 and k[0] in ("q", "s"):
+                    del self.dit.store[k]
+            self.adapter.fused_parts.clear()
+            gc.collect()
+            for d in range(self.n_gpus):
+                with torch.cuda.device(d):
+                    torch.cuda.empty_cache()
 
         if self.n_gpus == 4:
             self.qwen_enc = LiveQwen4GPUEncoder(
@@ -629,8 +630,12 @@ class H3DirectLiveEngine:
             self.qwen_enc.close()
         if self.vae_dec is not None and hasattr(self.vae_dec, "close"):
             self.vae_dec.close()
+        if self.wstore is not None and hasattr(self.wstore, "close"):
+            self.wstore.close()
+            self.wstore = None
         if self.dit is not None and hasattr(self.dit, "close"):
             self.dit.close()
+            self.dit = None
 
 
 __all__ = [

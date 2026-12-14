@@ -50,10 +50,10 @@ rh-infinite doctor
 
 ### 2.1 Recommended: Persistent Model Server + Thin Live Driver (`0.5 s` Hot Attach)
 
-Loading weights once in `rh-infinite serve` lets Live Studio, Cinema Studio, and Demo Web attach in `~0.5 s` with zero model reload and `< 0.2 s` cooperative GPU leasing:
+Loading the universal single-file NVFP4 checkpoint (`H3_NVFP4_PATH`, `11.67 GiB`) once in `rh-infinite serve` boots the full 8-GPU stack in **`~49.7 s`** (`5.44 s` DiT load, vs. `89.9 s` legacy INT8c+LoRA) and lets Live Studio, Cinema Studio, and Demo Web attach in `~0.5 s` with zero model reload and `< 0.2 s` cooperative GPU leasing:
 
 ```bash
-# Terminal 1: Start the persistent 8-GPU H3 model server ONCE (~80 s load)
+# Terminal 1: Start the persistent 8-GPU H3 model server ONCE (~49.7 s load with H3_NVFP4_PATH)
 rh-infinite serve --engine h3 --gpus 8 --host 127.0.0.1 --port 7870
 
 # Terminal 2: Attach 8-GPU Live Driver (768x1344 portrait, Chloe EN)
@@ -171,7 +171,35 @@ rh-infinite cinema \
 
 ---
 
-## 4. Official `9+3` Adaptive Reference Budgeter
+## 4. Universal Single-File NVFP4-RHT16 Checkpoint (`H3_NVFP4_PATH`)
+
+**RH-H3 Infinite** ships a topology-agnostic single-file Blackwell SM120 NVFP4-RHT16 checkpoint (`rh_h3_infinite_exp4c_g080_nvfp4.safetensors`) that packs Curve-AdaLN, norms, RoPE, patch projections, FP32-merged `token_refiner`, embedded `transformer_config_json`, and all 50 layers of `exp4c_g080`-merged NVFP4-RHT16 linear weights (`[N//128, K//64, 512]` SWIZZLE_32_4_4 tiles):
+
+- **Artifact**: `rh_h3_infinite_exp4c_g080_nvfp4.safetensors` — **`11.67 GiB`** (`12.53 GB`, `12,528,603,744 B`, `932` tensors, format `rh_h3_infinite_nvfp4_rht16_v1`)
+- **Verified SHA-256**: `26f50280d133f0330defbe8a9389d02112c5e97da9303e73bb825d97e70a32f6`
+- **Zero INT8c / Zero LoRA at Inference**: One file natively powers `1 / 4 / 8` GPUs via bit-exact tile slicing (`cos = 1.000000`, `max_diff = 0.000000` vs. online INT8c+LoRA NVFP4):
+  - **1-GPU cold load**: **`2.71 s`** (`6.3–6.7×` faster than `17–18.1 s` legacy; peak PyTorch VRAM `20.12 GiB < 24 GiB`)
+  - **4-GPU `TP4×CP1` boot**: **`46.7 s`** (`2.92 s` DiT load; **`26.3 s` faster** than `73.0 s` legacy)
+  - **8-GPU `serve` boot**: **`49.7 s`** (`5.44 s` DiT load; **`~40 s` / `1.8×` faster** than `89.9 s` legacy)
+
+```bash
+# Option A: Download pre-exported single-file checkpoint directly
+rh-infinite download --target h3-fp4 --source hf
+
+# Option B: Reproduce the exact checkpoint from H3 INT8c + exp4c_g080 LoRA
+rh-infinite quantize --engine h3 \
+  --int8c-path ./models/MiniMax-H3-INT8c \
+  --lora-dir ./checkpoints/release_v1 \
+  --model-root ./models/MiniMax-H3 \
+  --output ./models/rh_h3_infinite_exp4c_g080_nvfp4.safetensors
+
+# Verify single-file-only readiness (passes even when H3_INT8C_DIR & H3_LORA_PATH are unset!)
+rh-infinite doctor --strict
+```
+
+---
+
+## 5. Official `9+3` Adaptive Reference Budgeter
 
 Full `9+3` (`9` images + `3` 17-frame videos + `3` audio clips = `12` active slots) without budgeting inflates sequence length from `39,422` → `70,974` tokens (`2.08×` slower, `+5.33 GiB` VRAM). The built-in adaptive reference budgeter caps auxiliary reference token area automatically:
 

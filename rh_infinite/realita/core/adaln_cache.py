@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import time
 from pathlib import Path
 from typing import Iterable
@@ -27,8 +28,10 @@ from safetensors import safe_open
 from .compat import (
     resolve_realita_cache_dir,
     resolve_realita_model_dir,
+    resolve_realita_nvfp4_path,
     resolve_realita_transformer_dir,
 )
+from .nvfp4_ops import read_realita_transformer_config, resolve_realita_single_fp4_file
 
 B4_VIDEO_SIGMAS: tuple[float, ...] = (1.0, 0.91, 0.72, 0.05, 0.0)
 B4_AUDIO_SIGMAS: tuple[float, ...] = (1.0, 0.86, 0.60, 0.05, 0.0)
@@ -63,6 +66,28 @@ def realita_schedule_timesteps(
 def _t_key(t: float) -> int:
     """Exact IEEE-754 float32 bit pattern key (avoids float rounding collisions)."""
     return int(torch.tensor(float(t), dtype=torch.float32).view(torch.int32).item())
+
+
+def _sinusoidal_timestep_embedding(
+    timesteps: torch.Tensor,
+    num_channels: int,
+    *,
+    flip_sin_to_cos: bool = True,
+    downscale_freq_shift: float = 0.0,
+    max_period: int = 10000,
+) -> torch.Tensor:
+    """Exact match for `diffusers.models.embeddings.Timesteps(flip_sin_to_cos=True, downscale_freq_shift=0)`."""
+    half_dim = num_channels // 2
+    exponent = -math.log(max_period) * torch.arange(start=0, end=half_dim, dtype=torch.float32, device=timesteps.device)
+    exponent = exponent / (half_dim - downscale_freq_shift)
+    emb = torch.exp(exponent)
+    emb = timesteps[:, None].float() * emb[None, :]
+    emb = torch.cat([torch.sin(emb), torch.cos(emb)], dim=-1)
+    if flip_sin_to_cos:
+        emb = torch.cat([emb[:, half_dim:], emb[:, :half_dim]], dim=-1)
+    if num_channels % 2 == 1:
+        emb = F.pad(emb, (0, 1, 0, 0))
+    return emb
 
 
 class RealitaAdaLNCache:
@@ -157,6 +182,137 @@ class RealitaAdaLNCache:
         return global_adaln_idx, global_t_idx.contiguous()
 
     @classmethod
+    def eval_embedded_norm_out(
+        cls,
+        fp4_path: str | Path,
+        timesteps: Iterable[float],
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Compute `(t_act_f32 [N_t, te_dim], norm_out_bf16 [N_t, 2, hidden_size])` standalone from single-file FP4."""
+        fp4_file = resolve_realita_single_fp4_file(fp4_path)
+        if fp4_file is None:
+            raise FileNotFoundError(f"Not a valid single-file Realita NVFP4 checkpoint: '{fp4_path}'")
+        cfg = read_realita_transformer_config(fp4_file)
+        hidden_size = int(cfg["hidden_size"])
+        freq_dim = int(cfg["freq_dim"])
+        ts_list = [float(torch.tensor(float(t), dtype=torch.float32).item()) for t in timesteps]
+
+        with safe_open(str(fp4_file), framework="pt", device="cpu") as f:
+            w1 = f.get_tensor("non_block.time_embedder.linear_1.weight").float()
+            b1 = f.get_tensor("non_block.time_embedder.linear_1.bias").float()
+            w2 = f.get_tensor("non_block.time_embedder.linear_2.weight").float()
+            b2 = f.get_tensor("non_block.time_embedder.linear_2.bias").float()
+            wno = f.get_tensor("non_block.norm_out.linear.weight")
+            bno = f.get_tensor("non_block.norm_out.linear.bias")
+
+        with torch.no_grad():
+            t_tensor = torch.tensor(ts_list, dtype=torch.float32)
+            proj = _sinusoidal_timestep_embedding(t_tensor, freq_dim, flip_sin_to_cos=True, downscale_freq_shift=0.0)
+            h = F.silu(F.linear(proj, w1, b1))
+            t_emb = F.linear(h, w2, b2)
+            t_act_f32 = F.silu(t_emb)
+            x_in = t_act_f32.to(wno.dtype)
+            no_y = F.linear(x_in.float(), wno.float(), bno.float()).to(torch.bfloat16)
+            norm_out_tbl = no_y.view(len(ts_list), 2, hidden_size).contiguous()
+        return t_act_f32, norm_out_tbl
+
+    @classmethod
+    def from_single_fp4(
+        cls,
+        fp4_path: str | Path,
+        *,
+        step_mode: str = "all",
+        timesteps: list[float] | None = None,
+    ) -> "RealitaAdaLNCache":
+        """Load precomputed AdaLN tables directly from embedded tensors inside `sensenova_realita_v1_nvfp4.safetensors`."""
+        fp4_file = resolve_realita_single_fp4_file(fp4_path)
+        if fp4_file is None:
+            raise FileNotFoundError(f"Not a valid single-file Realita NVFP4 checkpoint: '{fp4_path}'")
+
+        with safe_open(str(fp4_file), framework="pt", device="cpu") as f:
+            meta = dict(f.metadata() or {})
+            adaln_meta = json.loads(meta.get("adaln_meta_json", "{}") or "{}")
+            keys = set(f.keys())
+
+            def _read_table(tag: str) -> dict | None:
+                bk = f"adaln_{tag}.blocks"
+                nk = f"adaln_{tag}.norm_out"
+                if bk not in keys or nk not in keys:
+                    return None
+                tk = f"adaln_{tag}.timesteps"
+                if tk in keys:
+                    ts = [float(x) for x in f.get_tensor(tk).float().tolist()]
+                else:
+                    entry = adaln_meta.get(tag, {})
+                    ts = [float(x) for x in entry.get("timesteps", [])]
+                return {
+                    "timesteps": ts,
+                    "blocks": f.get_tensor(bk).clone(),
+                    "norm_out": f.get_tensor(nk).clone(),
+                }
+
+            if timesteps is None:
+                if step_mode == "5fwd":
+                    p_std = _read_table("std")
+                    if p_std is not None:
+                        return cls(p_std)
+                p_b4 = _read_table("b4")
+                p_std = _read_table("std")
+                if p_b4 is not None and p_std is not None:
+                    return cls(cls.merge_payloads(p_b4, p_std))
+                if p_b4 is not None:
+                    return cls(p_b4)
+                if p_std is not None:
+                    return cls(p_std)
+                raise KeyError(
+                    f"Single-file FP4 '{fp4_file}' does not contain embedded 'adaln_b4.*' or 'adaln_std.*' caches."
+                )
+
+            p_b4 = _read_table("b4")
+            p_std = _read_table("std")
+            if p_b4 is not None and p_std is not None:
+                merged = cls.merge_payloads(p_b4, p_std)
+            elif p_b4 is not None:
+                merged = p_b4
+            elif p_std is not None:
+                merged = p_std
+            else:
+                raise KeyError(f"Single-file FP4 '{fp4_file}' has no embedded AdaLN tables.")
+
+            req_ts = sorted(
+                {_t_key(t): float(torch.tensor(float(t), dtype=torch.float32).item()) for t in timesteps}.values()
+            )
+            avail_ts: list[float] = [float(x) for x in merged["timesteps"]]
+            avail_map = {_t_key(t): i for i, t in enumerate(avail_ts)}
+            sel_idx: list[int] = []
+            missing: list[float] = []
+            exact_all = True
+            for t in req_ts:
+                tk = _t_key(t)
+                if tk in avail_map:
+                    sel_idx.append(avail_map[tk])
+                else:
+                    best = min(range(len(avail_ts)), key=lambda i: abs(avail_ts[i] - t))
+                    if abs(avail_ts[best] - t) <= 1e-5:
+                        sel_idx.append(best)
+                        exact_all = False
+                    else:
+                        missing.append(t)
+            if missing:
+                raise KeyError(
+                    f"Requested timesteps {missing} not present in embedded single-file AdaLN table {avail_ts}"
+                )
+
+            n_layers = int(merged["blocks"].shape[0])
+            hidden = int(merged["blocks"].shape[-1])
+            b_view = merged["blocks"].view(n_layers, len(avail_ts), 3, 6, hidden)
+            b_sel = b_view[:, sel_idx].reshape(n_layers, len(sel_idx) * 3, 6, hidden).contiguous()
+            if (not exact_all) and "non_block.time_embedder.linear_1.weight" in keys and "non_block.norm_out.linear.weight" in keys:
+                _, no_sel = cls.eval_embedded_norm_out(fp4_file, req_ts)
+            else:
+                no_sel = merged["norm_out"][sel_idx].contiguous()
+            return cls({"timesteps": req_ts, "blocks": b_sel, "norm_out": no_sel})
+
+    @classmethod
     def build_or_load(
         cls,
         transformer_dir: str | Path | None = None,
@@ -166,8 +322,24 @@ class RealitaAdaLNCache:
         step_mode: str = "all",
     ) -> "RealitaAdaLNCache":
         tr_dir = Path(transformer_dir) if transformer_dir is not None else resolve_realita_transformer_dir()
-        b4_pt = tr_dir / "adaln_cache_b4.pt"
-        direct_pt = tr_dir / "adaln_cache.pt"
+
+        # Fast-path 0: Load embedded AdaLN tables straight from universal single-file NVFP4 (<0.05s, zero BF16!)
+        fp4_file = resolve_realita_single_fp4_file(tr_dir)
+        if fp4_file is None and not tr_dir.exists():
+            fp4_file = resolve_realita_single_fp4_file(resolve_realita_nvfp4_path())
+        if fp4_file is not None and not force_rebuild:
+            try:
+                return cls.from_single_fp4(fp4_file, step_mode=step_mode, timesteps=timesteps)
+            except KeyError:
+                if timesteps is None:
+                    raise
+                # Custom timestep outside embedded table: allow fallback to BF16 if present on disk
+                env_bf16 = resolve_realita_model_dir() / "transformer_realita"
+                if not (env_bf16 / "diffusion_pytorch_model.safetensors.index.json").is_file():
+                    raise
+
+        b4_pt = (tr_dir / "adaln_cache_b4.pt") if tr_dir.is_dir() else Path("__nonexistent__")
+        direct_pt = (tr_dir / "adaln_cache.pt") if tr_dir.is_dir() else Path("__nonexistent__")
 
         if not force_rebuild and timesteps is None:
             if step_mode == "b4_4fwd" and b4_pt.is_file():
@@ -187,10 +359,10 @@ class RealitaAdaLNCache:
             if direct_pt.is_file() and step_mode != "b4_4fwd":
                 return cls(torch.load(direct_pt, map_location="cpu", weights_only=True))
 
-        # Resolve BF16 source if tr_dir is a pre-quantized directory without safetensors index
-        bf16_dir = tr_dir
+        # Resolve BF16 source if tr_dir is a pre-quantized directory or single FP4 file without safetensors index
+        bf16_dir = tr_dir if tr_dir.is_dir() else (resolve_realita_model_dir() / "transformer_realita")
         if not (bf16_dir / "diffusion_pytorch_model.safetensors.index.json").is_file():
-            manifest_p = tr_dir / "nvfp4_manifest.json"
+            manifest_p = (tr_dir / "nvfp4_manifest.json") if tr_dir.is_dir() else Path("__nonexistent__")
             if manifest_p.is_file():
                 src_fb = json.loads(manifest_p.read_text()).get("source_bf16_dir")
                 if src_fb and (Path(src_fb) / "diffusion_pytorch_model.safetensors.index.json").is_file():

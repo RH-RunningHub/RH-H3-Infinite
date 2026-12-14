@@ -395,9 +395,11 @@ def run_serve_daemon(
 
         threading.Thread(target=_boot, daemon=True, name=f"rh-boot-{norm_engine}").start()
 
+    fp4_preview = cfg.paths.h3_nvfp4_file() if norm_engine == "h3" else cfg.paths.realita_nvfp4_file()
+    fp4_tag = f"single_nvfp4={fp4_preview.name}" if fp4_preview.is_file() else "legacy_fallback"
     print(
         f"[RH-Serve:{norm_engine}] Listening on http://{host}:{int(port)} "
-        f"(topology={adapter.topology}, gpus={gpus})",
+        f"(topology={adapter.topology}, gpus={gpus}, {fp4_tag})",
         flush=True,
     )
     uvicorn.run(app, host=host, port=int(port), log_level="warning")

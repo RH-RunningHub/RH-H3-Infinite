@@ -104,10 +104,10 @@ class CP1DeCoAttention:
             b = self.bufs[d]
             with torch.cuda.device(d):
                 cs = r["compute"]
-                if b["graph"] is not None:
-                    b["graph"].replay()
-                else:
-                    with torch.cuda.stream(cs):
+                with torch.cuda.stream(cs):
+                    if b["graph"] is not None:
+                        b["graph"].replay()
+                    else:
                         self._exec_rank(r, b)
                 r["proj_ready"].record(cs)
 

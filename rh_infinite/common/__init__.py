@@ -25,6 +25,8 @@ from .config import (
 from .env_loader import get_llm_env, load_dotenv_if_present, resolve_repo_root
 from .kernel_loader import (
     CONFIGS_DIR,
+    DEFAULT_H3_NVFP4_FILENAME,
+    DEFAULT_REALITA_NVFP4_FILENAME,
     KERNELS_DIR,
     REPO_ROOT,
     SKILLS_DIR,
@@ -35,6 +37,7 @@ from .kernel_loader import (
     resolve_assets_root,
     resolve_cache_dir,
     resolve_deco_attention_dir,
+    resolve_h3_nvfp4_path,
     resolve_kernel_build_dir,
     resolve_kernel_lib,
     resolve_model_path,
@@ -42,6 +45,8 @@ from .kernel_loader import (
     resolve_output_dir,
     resolve_realita_model_dir,
     resolve_realita_nvfp4_dir,
+    resolve_realita_nvfp4_path,
+    resolve_realita_qwen_nvfp4_dir,
     resolve_upscaler_path,
 )
 
@@ -51,6 +56,8 @@ __all__ = [
     "BUCKET_SPECS",
     "CONFIGS_DIR",
     "CONFIGS_ROOT",
+    "DEFAULT_H3_NVFP4_FILENAME",
+    "DEFAULT_REALITA_NVFP4_FILENAME",
     "EgressConfig",
     "EgressTargetConfig",
     "EncoderConfig",
@@ -79,6 +86,7 @@ __all__ = [
     "resolve_assets_root",
     "resolve_cache_dir",
     "resolve_deco_attention_dir",
+    "resolve_h3_nvfp4_path",
     "resolve_kernel_build_dir",
     "resolve_kernel_lib",
     "resolve_model_path",
@@ -86,6 +94,8 @@ __all__ = [
     "resolve_output_dir",
     "resolve_realita_model_dir",
     "resolve_realita_nvfp4_dir",
+    "resolve_realita_nvfp4_path",
+    "resolve_realita_qwen_nvfp4_dir",
     "resolve_repo_root",
     "resolve_upscaler_path",
 ]

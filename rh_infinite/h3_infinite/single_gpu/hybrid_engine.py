@@ -38,6 +38,12 @@ from rh_infinite.common.kernel_loader import (
 from ..core.dit.cp1_deco_attn import import_deco_attention
 from ..core.dit.h3_int8_convrot import regular_hadamard_cpu
 from ..core.dit.h3_workflow_resident import CurveEmbedding, refiner_state
+from ..core.fp4_checkpoint import (
+    H3_NUM_LAYERS,
+    H3_SINGLE_FP4_FORMAT,
+    is_h3_single_fp4,
+    resolve_h3_single_fp4_file,
+)
 from ..core.vae_fp8_official import SingleGPURowwiseFP8VAE
 
 SingleGPUFP8VAE = SingleGPURowwiseFP8VAE
@@ -191,12 +197,20 @@ class SharedScratch:
 class CudaNVFP4Linear(nn.Module):
     """Single-GPU SM120 NVFP4-RHT16 linear layer with pinned CPU offload support."""
 
-    def __init__(self, w_bf16: torch.Tensor, bias: torch.Tensor | None, scratch: SharedScratch) -> None:
+    def __init__(
+        self,
+        w_bf16: torch.Tensor,
+        bias: torch.Tensor | None,
+        scratch: SharedScratch,
+        *,
+        do_rht: bool = True,
+    ) -> None:
         super().__init__()
         n_out, k_in = int(w_bf16.shape[0]), int(w_bf16.shape[1])
         self.N = n_out
         self.K = k_in
         self.scratch = scratch
+        self.do_rht = 1 if do_rht else 0
         dev = torch.device(f"cuda:{scratch.device}")
 
         self.register_buffer("wq", torch.empty((n_out, k_in // 2), dtype=torch.uint8, device=dev))
@@ -215,13 +229,51 @@ class CudaNVFP4Linear(nn.Module):
             n_out,
             k_in,
             n_out,
-            1,
+            self.do_rht,
             stream,
         )
         if rc != 0:
             raise RuntimeError(f"nvfp4_quantize_rht16(weight) failed with code {rc}")
         self.bias = bias.to(device=dev, dtype=torch.bfloat16).contiguous() if bias is not None else None
         del w_gpu, wa
+
+    @classmethod
+    def from_prequantized(
+        cls,
+        wq: torch.Tensor,
+        wsf: torch.Tensor,
+        wg: torch.Tensor,
+        scratch: SharedScratch,
+        *,
+        bias: torch.Tensor | None = None,
+        do_rht: bool = True,
+    ) -> "CudaNVFP4Linear":
+        """Construct directly from pre-quantized `(wq, wsf, wg)` NVFP4-RHT16 tensors (zero online quantization)."""
+        if wq.ndim != 2 or wq.dtype != torch.uint8:
+            raise ValueError(f"Expected uint8 2D wq [N, K//2], got shape={tuple(wq.shape)}, dtype={wq.dtype}")
+        if wsf.dtype != torch.uint8:
+            raise ValueError(f"Expected uint8 wsf, got dtype={wsf.dtype}")
+        n_out = int(wq.shape[0])
+        k_in = int(wq.shape[1]) * 2
+        expected_sf = n_out * (k_in // 16)
+        if n_out % 128 != 0 or k_in % 64 != 0:
+            raise ValueError(f"NVFP4 weight dims (N={n_out}, K={k_in}) must be multiples of (128, 64)")
+        if wsf.numel() != expected_sf:
+            raise ValueError(f"wsf numel {wsf.numel()} != expected {expected_sf} for N={n_out}, K={k_in}")
+
+        self = cls.__new__(cls)
+        nn.Module.__init__(self)
+        self.N = n_out
+        self.K = k_in
+        self.scratch = scratch
+        self.do_rht = 1 if do_rht else 0
+        dev = torch.device(f"cuda:{scratch.device}")
+
+        self.register_buffer("wq", wq.contiguous().to(device=dev, non_blocking=True))
+        self.register_buffer("wsf", wsf.reshape(expected_sf).contiguous().to(device=dev, non_blocking=True))
+        self.register_buffer("wg", wg.reshape(1).to(device=dev, dtype=torch.float32, non_blocking=True).contiguous())
+        self.bias = bias.to(device=dev, dtype=torch.bfloat16).contiguous() if bias is not None else None
+        return self
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         sh = x.shape
@@ -243,7 +295,7 @@ class CudaNVFP4Linear(nn.Module):
             m,
             self.K,
             mp,
-            1,
+            self.do_rht,
             stream,
         )
         if rc != 0:
@@ -361,13 +413,14 @@ class CurveHeadNormOut(nn.Module):
 
 
 class SingleGPUHybridExp4c:
-    """1-GPU RH-H3 Infinite DiT Engine (Curve-AdaLN 74 MiB + Release LoRA + NVFP4-RHT16 + DeCo-FP8 + Gen5 Swap)."""
+    """1-GPU RH-H3 Infinite DiT Engine (Single-File NVFP4-RHT16 fast path + legacy INT8c/LoRA fallback)."""
 
     def __init__(
         self,
         hybrid_path: str | Path | None = None,
         adapter_dir: str | Path | None = None,
         *,
+        fp4_path: str | Path | None = None,
         model_root: str | Path | None = None,
         max_m: int = 56320,
         device: int = 0,
@@ -375,7 +428,6 @@ class SingleGPUHybridExp4c:
         configure_persistent_jit_cache()
         ensure_runtime_paths()
 
-        import safetensors.torch as st
         from accelerate import init_empty_weights
         from diffusers import MiniMaxH3Transformer3DModel
         from safetensors import safe_open
@@ -384,157 +436,314 @@ class SingleGPUHybridExp4c:
         self.device_idx = int(device)
         self.device = torch.device(f"cuda:{self.device_idx}")
         self.model_root = Path(model_root) if model_root is not None else resolve_model_root()
-        self.hybrid_file = _resolve_hybrid_file(hybrid_path)
-        self.adapter_file, self.manifest_file = _resolve_adapter_files(adapter_dir)
         self.max_m = int(max_m)
         self._offloaded = False
         self._pinned_weights: list[torch.Tensor] | None = None
         self._attached_twopass: Any = None
+        self.fp4_file: Path | None = None
+        self.hybrid_file: Path
+        self.adapter_file: Path | None = None
+        self.manifest_file: Path | None = None
+
+        resolved_fp4: Path | None = None
+        if fp4_path is not None and str(fp4_path).strip():
+            resolved_fp4 = resolve_h3_single_fp4_file(fp4_path)
+        elif hybrid_path is not None and is_h3_single_fp4(hybrid_path):
+            resolved_fp4 = Path(hybrid_path).expanduser().resolve()
+        elif hybrid_path is None:
+            resolved_fp4 = resolve_h3_single_fp4_file(None)
 
         self.scratch = SharedScratch(max_m=self.max_m, max_k=14336, device=self.device_idx)
-        h256 = regular_hadamard_cpu(256).to(device=self.device, dtype=torch.float32).contiguous()
 
-        print(f"[H3-1GPU] Loading release LoRA ({self.adapter_file.name})...", flush=True)
-        lora_sd = st.load_file(str(self.adapter_file))
-        manifest = json.loads(self.manifest_file.read_text(encoding="utf-8")) if self.manifest_file else {}
-        lora_scale = float(manifest.get("alpha", 128)) / float(manifest.get("rank", 128))
-
-        with init_empty_weights():
-            m = MiniMaxH3Transformer3DModel.from_config(str(self.model_root / "transformer" / "config.json"))
-        m.time_proj = nn.Identity()
-
-        with safe_open(str(self.hybrid_file), framework="pt", device="cpu") as f:
-            m.time_embedder = CurveEmbedding(f.get_tensor("adaln_t_table").to(device=self.device, dtype=torch.float32))
-            m.norm_out = CurveHeadNormOut(
-                f.get_tensor("final_layer.norm.weight"),
-                f.get_tensor("final_layer.adaln_proj.linear.weight"),
-                f.get_tensor("final_layer.adaln_proj.linear.bias"),
-                self.device,
-            )
-            front_state: dict[str, torch.Tensor] = {}
-            mapping = {
-                "video_patch_proj": "proj_in",
-                "audio_patch_proj": "audio_proj_in",
-                "condition_proj": "context_embedder",
-                "final_layer.video_out": "proj_out",
-                "final_layer.audio_out": "audio_proj_out",
-                "token_refiner.final_norm": "token_refiner.final_norm",
-            }
-            all_keys = list(f.keys())
-            for src, dst in mapping.items():
-                for key in all_keys:
-                    if key.startswith(src + "."):
-                        front_state[dst + key[len(src) :]] = f.get_tensor(key)
-            for i in range(2):
-                for k, v in refiner_state(f, f"token_refiner.blocks.{i}.").items():
-                    front_state[f"token_refiner.refiner_blocks.{i}.{k}"] = v
-            m.load_state_dict(front_state, strict=False, assign=True)
-            m.rope.inv_freq = f.get_tensor("rope.inv_freq").to(device=self.device)
-
-            for attr in ("proj_in", "audio_proj_in", "context_embedder", "proj_out", "audio_proj_out", "token_refiner"):
-                getattr(m, attr).to(device=self.device)
-
-            for ri in range(2):
-                rblk = m.token_refiner.refiner_blocks[ri]
-                for sub_name, mod in (
-                    ("attn.to_q", rblk.attn.to_q),
-                    ("attn.to_k", rblk.attn.to_k),
-                    ("attn.to_v", rblk.attn.to_v),
-                    ("attn.to_out.0", rblk.attn.to_out[0]),
-                    ("ff.net.0.proj", rblk.ff.net[0].proj),
-                    ("ff.net.2", rblk.ff.net[2]),
-                ):
-                    mk = f"token_refiner.refiner_blocks.{ri}.{sub_name}"
-                    ak, bk = f"{mk}.lora_A.default.weight", f"{mk}.lora_B.default.weight"
-                    if ak in lora_sd:
-                        a_t = lora_sd[ak].to(device=self.device, dtype=torch.float32)
-                        b_t = lora_sd[bk].to(device=self.device, dtype=torch.float32)
-                        w_fp32 = mod.weight.data.float().addmm_(b_t, a_t, alpha=lora_scale)
-                        mod.weight.data.copy_(w_fp32.to(mod.weight.dtype))
-                        del a_t, b_t, w_fp32
-
-            def load_unrot(prefix: str, name: str, *, _h256: torch.Tensor = h256) -> torch.Tensor:
-                qi = f.get_tensor(f"{prefix}{name}.weight").to(device=self.device, dtype=torch.float32)
-                si = f.get_tensor(f"{prefix}{name}.weight_scale").to(device=self.device, dtype=torch.float32)
-                n_r, k_c = qi.shape
-                w_rot = qi * si.view(n_r, 1)
-                return (w_rot.view(n_r, k_c // 256, 256) @ _h256).view(n_r, k_c)
-
-            def add_lora(
-                w: torch.Tensor,
-                mod_key: str,
-                row_slice: slice | None = None,
-                *,
-                _sd: dict[str, torch.Tensor] = lora_sd,
-            ) -> None:
-                ak = f"{mod_key}.lora_A.default.weight"
-                bk = f"{mod_key}.lora_B.default.weight"
-                if ak in _sd:
-                    a_t = _sd[ak].to(device=self.device, dtype=torch.float32)
-                    b_t = _sd[bk].to(device=self.device, dtype=torch.float32)
-                    if row_slice is None:
-                        w.addmm_(b_t, a_t, alpha=lora_scale)
+        if resolved_fp4 is not None:
+            self.fp4_file = resolved_fp4
+            self.hybrid_file = resolved_fp4
+            print(f"[H3-1GPU] Loading single-file NVFP4-RHT16 checkpoint ({resolved_fp4.name})...", flush=True)
+            with safe_open(str(resolved_fp4), framework="pt", device="cpu") as f:
+                meta = f.metadata() or {}
+                if meta.get("format") != H3_SINGLE_FP4_FORMAT:
+                    raise ValueError(
+                        f"Unsupported single-file H3 FP4 format {meta.get('format')!r} in {resolved_fp4}"
+                    )
+                do_rht = meta.get("do_rht", "true").strip().lower() == "true"
+                num_layers = int(meta.get("num_layers", str(H3_NUM_LAYERS)))
+                cfg_json = meta.get("transformer_config_json")
+                with init_empty_weights():
+                    if cfg_json:
+                        m = MiniMaxH3Transformer3DModel.from_config(json.loads(cfg_json))
                     else:
-                        w[row_slice].addmm_(b_t, a_t, alpha=lora_scale)
-                    del a_t, b_t
-
-            for li in range(50):
-                prefix = f"blocks.{li}."
-                blk = m.transformer_blocks[li]
-                blk.adaln_proj = CurveBlockAdaln(
-                    f.get_tensor(prefix + "adaln_proj.linear.weight"),
-                    f.get_tensor(prefix + "adaln_proj.linear.bias"),
+                        m = MiniMaxH3Transformer3DModel.from_config(
+                            str(self.model_root / "transformer" / "config.json")
+                        )
+                m.time_proj = nn.Identity()
+                m.time_embedder = CurveEmbedding(
+                    f.get_tensor("adaln_t_table").to(device=self.device, dtype=torch.float32)
+                )
+                m.norm_out = CurveHeadNormOut(
+                    f.get_tensor("final_layer.norm.weight"),
+                    f.get_tensor("final_layer.adaln_proj.linear.weight"),
+                    f.get_tensor("final_layer.adaln_proj.linear.bias"),
                     self.device,
                 )
-                blk.norm1 = nn.RMSNorm(5376, eps=1e-6)
-                blk.norm1.weight = nn.Parameter(
-                    f.get_tensor(prefix + "norm1.weight").to(device=self.device, dtype=torch.bfloat16), requires_grad=False
+                front_state: dict[str, torch.Tensor] = {}
+                mapping = {
+                    "video_patch_proj": "proj_in",
+                    "audio_patch_proj": "audio_proj_in",
+                    "condition_proj": "context_embedder",
+                    "final_layer.video_out": "proj_out",
+                    "final_layer.audio_out": "audio_proj_out",
+                    "token_refiner.final_norm": "token_refiner.final_norm",
+                }
+                all_keys = list(f.keys())
+                for src, dst in mapping.items():
+                    for key in all_keys:
+                        if key.startswith(src + "."):
+                            front_state[dst + key[len(src) :]] = f.get_tensor(key)
+                for i in range(2):
+                    for k, v in refiner_state(f, f"token_refiner.blocks.{i}.").items():
+                        front_state[f"token_refiner.refiner_blocks.{i}.{k}"] = v
+                m.load_state_dict(front_state, strict=False, assign=True)
+                m.rope.inv_freq = f.get_tensor("rope.inv_freq").to(device=self.device)
+
+                for attr in (
+                    "proj_in",
+                    "audio_proj_in",
+                    "context_embedder",
+                    "proj_out",
+                    "audio_proj_out",
+                    "token_refiner",
+                ):
+                    getattr(m, attr).to(device=self.device)
+
+                for li in range(num_layers):
+                    prefix = f"blocks.{li}."
+                    blk = m.transformer_blocks[li]
+                    blk.adaln_proj = CurveBlockAdaln(
+                        f.get_tensor(prefix + "adaln_proj.linear.weight"),
+                        f.get_tensor(prefix + "adaln_proj.linear.bias"),
+                        self.device,
+                    )
+                    blk.norm1 = nn.RMSNorm(5376, eps=1e-6)
+                    blk.norm1.weight = nn.Parameter(
+                        f.get_tensor(prefix + "norm1.weight").to(device=self.device, dtype=torch.bfloat16),
+                        requires_grad=False,
+                    )
+                    blk.norm2 = nn.RMSNorm(5376, eps=1e-6)
+                    blk.norm2.weight = nn.Parameter(
+                        f.get_tensor(prefix + "norm2.weight").to(device=self.device, dtype=torch.bfloat16),
+                        requires_grad=False,
+                    )
+                    blk.attn.norm_q = nn.RMSNorm(128, eps=1e-6)
+                    blk.attn.norm_q.weight = nn.Parameter(
+                        f.get_tensor(prefix + "attn.q_norm.weight").to(device=self.device, dtype=torch.bfloat16),
+                        requires_grad=False,
+                    )
+                    blk.attn.norm_k = nn.RMSNorm(128, eps=1e-6)
+                    blk.attn.norm_k.weight = nn.Parameter(
+                        f.get_tensor(prefix + "attn.k_norm.weight").to(device=self.device, dtype=torch.bfloat16),
+                        requires_grad=False,
+                    )
+                    blk.attn.fused_projections = True
+                    blk.attn.to_q = None
+                    blk.attn.to_k = None
+                    blk.attn.to_v = None
+
+                    blk.attn.to_qkv = CudaNVFP4Linear.from_prequantized(
+                        f.get_tensor(prefix + "wqkv.q"),
+                        f.get_tensor(prefix + "wqkv.sf"),
+                        f.get_tensor(prefix + "wqkv.sg"),
+                        self.scratch,
+                        do_rht=do_rht,
+                    )
+                    blk.attn.to_out[0] = CudaNVFP4Linear.from_prequantized(
+                        f.get_tensor(prefix + "wo.q"),
+                        f.get_tensor(prefix + "wo.sf"),
+                        f.get_tensor(prefix + "wo.sg"),
+                        self.scratch,
+                        do_rht=do_rht,
+                    )
+                    blk.attn.to_out[1] = nn.Identity()
+
+                    blk.ff.net[0].proj = CudaNVFP4Linear.from_prequantized(
+                        f.get_tensor(prefix + "wup.q"),
+                        f.get_tensor(prefix + "wup.sf"),
+                        f.get_tensor(prefix + "wup.sg"),
+                        self.scratch,
+                        do_rht=do_rht,
+                    )
+                    blk.ff.net[1] = nn.Identity()
+
+                    blk.ff.net[2] = CudaNVFP4Linear.from_prequantized(
+                        f.get_tensor(prefix + "wdown.q"),
+                        f.get_tensor(prefix + "wdown.sf"),
+                        f.get_tensor(prefix + "wdown.sg"),
+                        self.scratch,
+                        do_rht=do_rht,
+                    )
+            mode_tag = "single-FP4"
+        else:
+            import safetensors.torch as st
+
+            self.hybrid_file = _resolve_hybrid_file(hybrid_path)
+            self.adapter_file, self.manifest_file = _resolve_adapter_files(adapter_dir)
+            h256 = regular_hadamard_cpu(256).to(device=self.device, dtype=torch.float32).contiguous()
+
+            print(f"[H3-1GPU] Loading release LoRA ({self.adapter_file.name})...", flush=True)
+            lora_sd = st.load_file(str(self.adapter_file))
+            manifest = json.loads(self.manifest_file.read_text(encoding="utf-8")) if self.manifest_file else {}
+            lora_scale = float(manifest.get("alpha", 128)) / float(manifest.get("rank", 128))
+
+            with init_empty_weights():
+                m = MiniMaxH3Transformer3DModel.from_config(str(self.model_root / "transformer" / "config.json"))
+            m.time_proj = nn.Identity()
+
+            with safe_open(str(self.hybrid_file), framework="pt", device="cpu") as f:
+                m.time_embedder = CurveEmbedding(
+                    f.get_tensor("adaln_t_table").to(device=self.device, dtype=torch.float32)
                 )
-                blk.norm2 = nn.RMSNorm(5376, eps=1e-6)
-                blk.norm2.weight = nn.Parameter(
-                    f.get_tensor(prefix + "norm2.weight").to(device=self.device, dtype=torch.bfloat16), requires_grad=False
+                m.norm_out = CurveHeadNormOut(
+                    f.get_tensor("final_layer.norm.weight"),
+                    f.get_tensor("final_layer.adaln_proj.linear.weight"),
+                    f.get_tensor("final_layer.adaln_proj.linear.bias"),
+                    self.device,
                 )
-                blk.attn.norm_q = nn.RMSNorm(128, eps=1e-6)
-                blk.attn.norm_q.weight = nn.Parameter(
-                    f.get_tensor(prefix + "attn.q_norm.weight").to(device=self.device, dtype=torch.bfloat16), requires_grad=False
-                )
-                blk.attn.norm_k = nn.RMSNorm(128, eps=1e-6)
-                blk.attn.norm_k.weight = nn.Parameter(
-                    f.get_tensor(prefix + "attn.k_norm.weight").to(device=self.device, dtype=torch.bfloat16), requires_grad=False
-                )
-                blk.attn.fused_projections = True
-                blk.attn.to_q = None
-                blk.attn.to_k = None
-                blk.attn.to_v = None
+                front_state = {}
+                mapping = {
+                    "video_patch_proj": "proj_in",
+                    "audio_patch_proj": "audio_proj_in",
+                    "condition_proj": "context_embedder",
+                    "final_layer.video_out": "proj_out",
+                    "final_layer.audio_out": "audio_proj_out",
+                    "token_refiner.final_norm": "token_refiner.final_norm",
+                }
+                all_keys = list(f.keys())
+                for src, dst in mapping.items():
+                    for key in all_keys:
+                        if key.startswith(src + "."):
+                            front_state[dst + key[len(src) :]] = f.get_tensor(key)
+                for i in range(2):
+                    for k, v in refiner_state(f, f"token_refiner.blocks.{i}.").items():
+                        front_state[f"token_refiner.refiner_blocks.{i}.{k}"] = v
+                m.load_state_dict(front_state, strict=False, assign=True)
+                m.rope.inv_freq = f.get_tensor("rope.inv_freq").to(device=self.device)
 
-                w_qkv = load_unrot(prefix, "attn.qkv_proj")
-                add_lora(w_qkv, f"transformer_blocks.{li}.attn.to_q", slice(0, 7168))
-                add_lora(w_qkv, f"transformer_blocks.{li}.attn.to_k", slice(7168, 14336))
-                add_lora(w_qkv, f"transformer_blocks.{li}.attn.to_v", slice(14336, 21504))
-                blk.attn.to_qkv = CudaNVFP4Linear(w_qkv.to(torch.bfloat16), None, self.scratch)
-                del w_qkv
+                for attr in (
+                    "proj_in",
+                    "audio_proj_in",
+                    "context_embedder",
+                    "proj_out",
+                    "audio_proj_out",
+                    "token_refiner",
+                ):
+                    getattr(m, attr).to(device=self.device)
 
-                w_o = load_unrot(prefix, "attn.out_proj")
-                add_lora(w_o, f"transformer_blocks.{li}.attn.to_out.0")
-                blk.attn.to_out[0] = CudaNVFP4Linear(w_o.to(torch.bfloat16), None, self.scratch)
-                blk.attn.to_out[1] = nn.Identity()
-                del w_o
+                for ri in range(2):
+                    rblk = m.token_refiner.refiner_blocks[ri]
+                    for sub_name, mod in (
+                        ("attn.to_q", rblk.attn.to_q),
+                        ("attn.to_k", rblk.attn.to_k),
+                        ("attn.to_v", rblk.attn.to_v),
+                        ("attn.to_out.0", rblk.attn.to_out[0]),
+                        ("ff.net.0.proj", rblk.ff.net[0].proj),
+                        ("ff.net.2", rblk.ff.net[2]),
+                    ):
+                        mk = f"token_refiner.refiner_blocks.{ri}.{sub_name}"
+                        ak, bk = f"{mk}.lora_A.default.weight", f"{mk}.lora_B.default.weight"
+                        if ak in lora_sd:
+                            a_t = lora_sd[ak].to(device=self.device, dtype=torch.float32)
+                            b_t = lora_sd[bk].to(device=self.device, dtype=torch.float32)
+                            w_fp32 = mod.weight.data.float().addmm_(b_t, a_t, alpha=lora_scale)
+                            mod.weight.data.copy_(w_fp32.to(mod.weight.dtype))
+                            del a_t, b_t, w_fp32
 
-                w_fc1 = load_unrot(prefix, "mlp.fc1")
-                gate, val = w_fc1.chunk(2, dim=0)
-                w_up = torch.cat((val, gate), dim=0).contiguous()
-                del w_fc1, gate, val
-                add_lora(w_up, f"transformer_blocks.{li}.ff.net.0.proj")
-                blk.ff.net[0].proj = CudaNVFP4Linear(w_up.to(torch.bfloat16), None, self.scratch)
-                blk.ff.net[1] = nn.Identity()
-                del w_up
+                def load_unrot(prefix: str, name: str, *, _h256: torch.Tensor = h256) -> torch.Tensor:
+                    qi = f.get_tensor(f"{prefix}{name}.weight").to(device=self.device, dtype=torch.float32)
+                    si = f.get_tensor(f"{prefix}{name}.weight_scale").to(device=self.device, dtype=torch.float32)
+                    n_r, k_c = qi.shape
+                    w_rot = qi * si.view(n_r, 1)
+                    return (w_rot.view(n_r, k_c // 256, 256) @ _h256).view(n_r, k_c)
 
-                w_dn = load_unrot(prefix, "mlp.fc2")
-                add_lora(w_dn, f"transformer_blocks.{li}.ff.net.2")
-                blk.ff.net[2] = CudaNVFP4Linear(w_dn.to(torch.bfloat16), None, self.scratch)
-                del w_dn
+                def add_lora(
+                    w: torch.Tensor,
+                    mod_key: str,
+                    row_slice: slice | None = None,
+                    *,
+                    _sd: dict[str, torch.Tensor] = lora_sd,
+                ) -> None:
+                    ak = f"{mod_key}.lora_A.default.weight"
+                    bk = f"{mod_key}.lora_B.default.weight"
+                    if ak in _sd:
+                        a_t = _sd[ak].to(device=self.device, dtype=torch.float32)
+                        b_t = _sd[bk].to(device=self.device, dtype=torch.float32)
+                        if row_slice is None:
+                            w.addmm_(b_t, a_t, alpha=lora_scale)
+                        else:
+                            w[row_slice].addmm_(b_t, a_t, alpha=lora_scale)
+                        del a_t, b_t
 
-        del lora_sd, h256
+                for li in range(50):
+                    prefix = f"blocks.{li}."
+                    blk = m.transformer_blocks[li]
+                    blk.adaln_proj = CurveBlockAdaln(
+                        f.get_tensor(prefix + "adaln_proj.linear.weight"),
+                        f.get_tensor(prefix + "adaln_proj.linear.bias"),
+                        self.device,
+                    )
+                    blk.norm1 = nn.RMSNorm(5376, eps=1e-6)
+                    blk.norm1.weight = nn.Parameter(
+                        f.get_tensor(prefix + "norm1.weight").to(device=self.device, dtype=torch.bfloat16),
+                        requires_grad=False,
+                    )
+                    blk.norm2 = nn.RMSNorm(5376, eps=1e-6)
+                    blk.norm2.weight = nn.Parameter(
+                        f.get_tensor(prefix + "norm2.weight").to(device=self.device, dtype=torch.bfloat16),
+                        requires_grad=False,
+                    )
+                    blk.attn.norm_q = nn.RMSNorm(128, eps=1e-6)
+                    blk.attn.norm_q.weight = nn.Parameter(
+                        f.get_tensor(prefix + "attn.q_norm.weight").to(device=self.device, dtype=torch.bfloat16),
+                        requires_grad=False,
+                    )
+                    blk.attn.norm_k = nn.RMSNorm(128, eps=1e-6)
+                    blk.attn.norm_k.weight = nn.Parameter(
+                        f.get_tensor(prefix + "attn.k_norm.weight").to(device=self.device, dtype=torch.bfloat16),
+                        requires_grad=False,
+                    )
+                    blk.attn.fused_projections = True
+                    blk.attn.to_q = None
+                    blk.attn.to_k = None
+                    blk.attn.to_v = None
+
+                    w_qkv = load_unrot(prefix, "attn.qkv_proj")
+                    add_lora(w_qkv, f"transformer_blocks.{li}.attn.to_q", slice(0, 7168))
+                    add_lora(w_qkv, f"transformer_blocks.{li}.attn.to_k", slice(7168, 14336))
+                    add_lora(w_qkv, f"transformer_blocks.{li}.attn.to_v", slice(14336, 21504))
+                    blk.attn.to_qkv = CudaNVFP4Linear(w_qkv.to(torch.bfloat16), None, self.scratch)
+                    del w_qkv
+
+                    w_o = load_unrot(prefix, "attn.out_proj")
+                    add_lora(w_o, f"transformer_blocks.{li}.attn.to_out.0")
+                    blk.attn.to_out[0] = CudaNVFP4Linear(w_o.to(torch.bfloat16), None, self.scratch)
+                    blk.attn.to_out[1] = nn.Identity()
+                    del w_o
+
+                    w_fc1 = load_unrot(prefix, "mlp.fc1")
+                    gate, val = w_fc1.chunk(2, dim=0)
+                    w_up = torch.cat((val, gate), dim=0).contiguous()
+                    del w_fc1, gate, val
+                    add_lora(w_up, f"transformer_blocks.{li}.ff.net.0.proj")
+                    blk.ff.net[0].proj = CudaNVFP4Linear(w_up.to(torch.bfloat16), None, self.scratch)
+                    blk.ff.net[1] = nn.Identity()
+                    del w_up
+
+                    w_dn = load_unrot(prefix, "mlp.fc2")
+                    add_lora(w_dn, f"transformer_blocks.{li}.ff.net.2")
+                    blk.ff.net[2] = CudaNVFP4Linear(w_dn.to(torch.bfloat16), None, self.scratch)
+                    del w_dn
+
+            del lora_sd, h256
+            mode_tag = "legacy-INT8c+LoRA"
+
         gc.collect()
         torch.cuda.empty_cache()
 
@@ -544,7 +753,7 @@ class SingleGPUHybridExp4c:
         torch.cuda.synchronize(self.device_idx)
         self.base_alloc_gib = round(torch.cuda.memory_allocated(self.device_idx) / (1024**3), 3)
         print(
-            f"[H3-1GPU] Ready on cuda:{self.device_idx} in {time.perf_counter() - t0:.2f}s | "
+            f"[H3-1GPU] Ready ({mode_tag}) on cuda:{self.device_idx} in {time.perf_counter() - t0:.2f}s | "
             f"base_alloc={self.base_alloc_gib} GiB (max_m={self.max_m})",
             flush=True,
         )

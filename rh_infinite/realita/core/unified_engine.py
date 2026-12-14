@@ -18,7 +18,6 @@ Attention Modes (single runtime knob, zero recompile):
 from __future__ import annotations
 
 import ctypes
-import json
 import time
 from pathlib import Path
 from typing import Any, Literal
@@ -939,6 +938,7 @@ class UnifiedRealitaSM120Engine(nn.Module):
             _check(_lib().realita_enable_p2p(self.n_devs, dev_arr), "realita_enable_p2p(mesh)")
 
         store0 = RealitaNVFP4WeightStore(self.tr_dir, devs=self.groups[0], do_rht=do_rht)
+        self.tr_dir = store0.tr_dir
         stores = [store0]
         for cp in range(1, self.cp_size):
             stores.append(store0.clone_to_devs(self.groups[cp]))
@@ -956,7 +956,7 @@ class UnifiedRealitaSM120Engine(nn.Module):
         self.pipes = tuple(pipes)
         self.pipe = self.pipes[0]
 
-        cfg = json.loads((self.tr_dir / "config.json").read_text())
+        cfg = store0.cfg
         self.norm_eps = float(cfg["norm_eps"])
         self.qk_norm_eps = float(cfg["qk_norm_eps"])
         self.final_norm_eps = float(cfg["final_norm_eps"])

@@ -22,20 +22,33 @@ CUDA_HOME=/usr/local/cuda-13.0 CUDA_ARCH=sm_120 bash kernels/build.sh --realita
 
 This builds `librealita_nvfp4.so`, `librealita_fused_ops.so`, and `libqwen_tp4_ops.so` into `./build/` (resolved cleanly via `kernels._lib_resolver.resolve_kernel_so`).
 
-### 1.2 Download Weights & Quantize to SM120 NVFP4 (Once per Machine)
+### 1.2 Universal Single-File NVFP4-RHT16 Weights (`REALITA_NVFP4_PATH`)
 
-Download upstream `SenseNova-Realita V1.0` into `REALITA_MODEL_DIR` (`./models/SenseNova-Realita`) and `MiniMax-H3` (providing the shared Video/Audio VAE and Qwen3-VL tokenizer/encoder) into `H3_MODEL_DIR` (`./models/MiniMax-H3`), then run the built-in quantizer once to produce `REALITA_NVFP4_DIR` (`./models/SenseNova-Realita-NVFP4`):
+**SenseNova-Realita SM120** now uses a single topology-agnostic Blackwell SM120 NVFP4-RHT16 checkpoint (`sensenova_realita_v1_nvfp4.safetensors`) that supersedes the legacy 6-file TP4 shards and eliminates the 135 GB BF16 `REALITA_MODEL_DIR` requirement at inference time:
+
+- **Artifact**: `sensenova_realita_v1_nvfp4.safetensors` — **`11.91 GiB`** (`12.79 GB`, `12,785,500,428 B`, `844` tensors, format `sensenova_realita_nvfp4_rht16_v1`)
+- **Verified SHA-256**: `fd7891f55c82dc2f99ddecadb407620797efd420da0c5b73da6a5a07acb31e5b`
+- **Self-Contained Metadata & Embedded AdaLN**: Packs `transformer_config_json`, all 38 `non_block.*` tensors (including `time_embedder.*` and `norm_out.linear.*`), per-layer norms, 50 layers of `[N//128, K//64, 512]` NVFP4-RHT16 tiles (`1 / 2 / 4 / 8`-GPU compatible, bit-exact `max_diff = 0.000000` vs. online BF16 NVFP4), and precomputed `adaln_b4` / `adaln_std` tables (`36.2 ms` load).
+- **Verified Isolated Single-File DiT Cold-Load**: **`2.38 s`** on 1-GPU (`10.16 GiB` base VRAM), **`2.94 s`** on 4-GPU (`4.87–4.90 GiB/GPU`), and **`4.38 s`** on 8-GPU (`TP4×CP2`).
+- **Shared Multimodal Backbone**: VAE + Qwen3-VL load cleanly from `H3_MODEL_DIR` (`./models/MiniMax-H3`). Optionally configure `REALITA_QWEN_NVFP4_DIR` for pre-quantized 4-GPU Qwen3-VL PP4 shards (if unset, falls back cleanly to `H3_MODEL_DIR/text_encoder` in `~0.94 s`).
 
 ```bash
-# Quantize the 50-layer SenseNova-Realita DiT to Blackwell NVFP4-RHT16 (~10.4 GiB)
-python -m rh_infinite.realita.core.quantize dit \
-  --src "${REALITA_MODEL_DIR:-./models/SenseNova-Realita}/transformer_realita" \
-  --dst "${REALITA_NVFP4_DIR:-./models/SenseNova-Realita-NVFP4}"
+# Option A (Recommended): Download the universal single-file NVFP4 checkpoint + shared MiniMax-H3 VAE/Qwen
+rh-infinite download --target realita-fp4 --source hf
+rh-infinite download --target h3 --source hf
 
-# Optional: Quantize 50-layer Qwen3-VL encoder for 4-GPU PP4 / TP4 low-latency live prefill
+# Option B: Reproduce the exact single-file NVFP4 checkpoint from upstream SenseNova-Realita V1.0 BF16
+rh-infinite quantize --engine realita \
+  --bf16-dir "${REALITA_MODEL_DIR:-./models/SenseNova-Realita}/transformer_realita" \
+  --output "${REALITA_NVFP4_PATH:-./models/sensenova_realita_v1_nvfp4.safetensors}"
+
+# Optional: Quantize 50-layer Qwen3-VL encoder for ultra-low-latency 4/8-GPU live prefill (REALITA_QWEN_NVFP4_DIR)
 python -m rh_infinite.realita.core.quantize qwen-pp4 \
   --src "${H3_MODEL_DIR:-./models/MiniMax-H3}" \
-  --dst "${REALITA_NVFP4_DIR:-./models/SenseNova-Realita-NVFP4}/qwen_pp4"
+  --dst ./models/qwen3vl_50l_nvfp4_pp4
+
+# Verify single-file-only readiness (passes even when REALITA_MODEL_DIR & REALITA_NVFP4_DIR are unset!)
+rh-infinite doctor --strict
 ```
 
 ---

@@ -82,6 +82,7 @@ class H3EngineAdapter(EngineAdapter):
         # 1-GPU hybrid resident state
         self._single_engine: Any = None
         self._single_prefixes: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        self._weight_format: str = "unloaded"
 
     @property
     def topology(self) -> str:
@@ -96,6 +97,7 @@ class H3EngineAdapter(EngineAdapter):
             "engine": self.engine_name,
             "n_gpus": self.n_gpus,
             "topology": self.topology,
+            "weight_format": self._weight_format,
             "supports_9plus3": True,
             "supports_live_streaming": True,
             "live_mode": "realtime" if self.n_gpus == 8 else ("tp4_live" if self.n_gpus == 4 else "buffered_streaming"),
@@ -139,13 +141,34 @@ class H3EngineAdapter(EngineAdapter):
             flush=True,
         )
 
+    def _resolve_h3_fp4_file(self) -> Path | None:
+        from rh_infinite.common.kernel_loader import resolve_h3_nvfp4_path
+        from rh_infinite.h3_infinite.core.fp4_checkpoint import is_h3_single_fp4
+
+        cand = (
+            self.cfg.paths.h3_nvfp4_file()
+            if (self.cfg is not None and hasattr(self.cfg, "paths") and hasattr(self.cfg.paths, "h3_nvfp4_file"))
+            else resolve_h3_nvfp4_path()
+        )
+        if cand is not None and cand.is_file() and is_h3_single_fp4(cand):
+            return cand
+        return None
+
     def _load_single_gpu(self) -> None:
         from rh_infinite.h3_infinite.single_gpu.hybrid_engine import SingleGPUHybridExp4c
 
         h3_root = self.cfg.paths.model_root_path()
-        print(f"[RH-Serve:h3] Booting 1-GPU Hybrid resident engine (root={h3_root})...", flush=True)
+        fp4_file = self._resolve_h3_fp4_file()
+        self._weight_format = "single_nvfp4" if fp4_file is not None else "legacy_int8c_lora"
+        print(
+            f"[RH-Serve:h3] Booting 1-GPU Hybrid resident engine "
+            f"(root={h3_root}, weights={fp4_file or 'legacy INT8c+LoRA'})...",
+            flush=True,
+        )
         init_params = inspect.signature(SingleGPUHybridExp4c.__init__).parameters
         kwargs: dict[str, Any] = {}
+        if fp4_file is not None and "fp4_path" in init_params:
+            kwargs["fp4_path"] = fp4_file
         if "model_root" in init_params:
             kwargs["model_root"] = h3_root
         elif "h3_root" in init_params:
@@ -154,10 +177,6 @@ class H3EngineAdapter(EngineAdapter):
 
     def _load_multi_gpu(self) -> None:
         import torch
-        from kernels.nvfp4_linear.tp4_nvfp4_pipeline import NVFP4WeightStore
-        from rh_infinite.h3_infinite.core.dit.h3_chain_runtime import ChainAdapter, ChainResident
-        from rh_infinite.h3_infinite.core.dit.h3_workflow_hot import bind_bounded_frontend
-        from rh_infinite.h3_infinite.core.dit.h3_workflow_lora import WorkflowFactors
         from rh_infinite.h3_infinite.core.dit.live_engine_helpers import (
             ACTUAL_SIG,
             AUDIO_SHIFT,
@@ -167,26 +186,15 @@ class H3EngineAdapter(EngineAdapter):
             LABEL_SIG,
             VIDEO_SHIFT,
             VIDEO_SIGMAS,
-            build_minimal_dit_recipe,
             f32,
-            load_release_adapter,
-            model_time_f32,
             shifted_sigmas,
         )
         from rh_infinite.h3_infinite.core.qwen_live_encoder import LiveQwenTPEncoder
         from rh_infinite.h3_infinite.core.vae_fp8_official import OfficialFP8LivestreamDecoder
 
         h3_root = self.cfg.paths.model_root_path()
-        adapter_dir = self.cfg.paths.adapter_path()
-        dit_base_path = self.cfg.paths.dit_base_file()
+        fp4_file = self._resolve_h3_fp4_file()
 
-        print(
-            f"[RH-Serve:h3] Booting {self.n_gpus}-GPU ({self.topology}) resident weights "
-            f"(root={h3_root}, qwen_max_len={self.qwen_max_len})...",
-            flush=True,
-        )
-
-        # 1. Load 50L DiT + release LoRA -> convert ONCE to SM120 NVFP4-RHT16 & reclaim INT8 immediately
         extra = sorted(
             set(
                 [
@@ -202,61 +210,99 @@ class H3EngineAdapter(EngineAdapter):
                 ]
             )
         )
-        recipe = build_minimal_dit_recipe(extra)
-        rel_pairs, rel_manifest = load_release_adapter(adapter_dir)
-        factors = WorkflowFactors(())
-        _dummy_curves = {
-            f"blocks.{i}.adaln_proj.linear": (
-                torch.full((16, 8), 1e-4),
-                torch.full((96768, 16), 1e-4),
-                torch.zeros(96768),
+
+        # 1. Load 50L DiT — fast-path directly from universal single-file NVFP4-RHT16 when present
+        # (ZERO INT8c, ZERO LoRA, ZERO online quantization!).
+        if fp4_file is not None:
+            from rh_infinite.h3_infinite.core.fp4_checkpoint import load_h3_single_fp4_multi_gpu
+
+            self._weight_format = "single_nvfp4"
+            print(
+                f"[RH-Serve:h3] Booting {self.n_gpus}-GPU ({self.topology}) single-file NVFP4 weights "
+                f"(fp4={fp4_file.name}, root={h3_root}, qwen_max_len={self.qwen_max_len})...",
+                flush=True,
             )
-            for i in range(50)
-        }
-        _dummy_curves["final_layer.adaln_proj.linear"] = (
-            torch.full((16, 8), 1e-4),
-            torch.full((10752, 16), 1e-4),
-            torch.zeros(10752),
-        )
-        for _t in ("dasiwa", "eros"):
-            factors.models[_t] = dict(ordinary={}, curves=_dummy_curves)
-            factors.records[_t] = dict(sha256="zero-strength-unused", metadata={}, path="unused")
-        factors.models[RELEASE_ADAPTER_TAG] = dict(ordinary=rel_pairs, curves={})
-        factors.records[RELEASE_ADAPTER_TAG] = dict(
-            sha256=rel_manifest["sha256"],
-            metadata=rel_manifest,
-            path=str(adapter_dir / "adapter.safetensors"),
-        )
+            self.dit, self.adapter, self.wstore = load_h3_single_fp4_multi_gpu(
+                fp4_file,
+                n_gpus=self.n_gpus,
+                extra_sigmas=extra,
+                name="h3-model-server",
+            )
+        else:
+            from kernels.nvfp4_linear.tp4_nvfp4_pipeline import NVFP4WeightStore
+            from rh_infinite.h3_infinite.core.dit.h3_chain_runtime import ChainAdapter, ChainResident
+            from rh_infinite.h3_infinite.core.dit.h3_workflow_hot import bind_bounded_frontend
+            from rh_infinite.h3_infinite.core.dit.h3_workflow_lora import WorkflowFactors
+            from rh_infinite.h3_infinite.core.dit.live_engine_helpers import (
+                build_minimal_dit_recipe,
+                load_release_adapter,
+                model_time_f32,
+            )
 
-        cr_params = inspect.signature(ChainResident.__init__).parameters
-        cr_kwargs: dict[str, Any] = {"n_gpus": self.n_gpus} if "n_gpus" in cr_params else {}
-        self.dit = ChainResident("h3-model-server", h3_root, **cr_kwargs).load_workflow(
-            recipe, factors, dit_base_path=dit_base_path
-        )
-        self.dit.prepare_banks()
-        self.dit.optimized = True
-        bind_bounded_frontend(self.dit.model)
-        self.adapter = ChainAdapter(factors, {RELEASE_ADAPTER_TAG: 1.0}, "coarse", shared_a={})
-        self.adapter.mount_native(self.dit)
-        needed = sorted(
-            {model_time_f32(x) for x in (VIDEO_SIGMAS[:-1] + AUDIO_SIGMAS[:-1] + extra)}
-            | {f32(0.999), f32(1.0)}
-        )
-        self.dit.match_rows(self.dit.model.time_embedder(torch.tensor(needed, dtype=torch.float32, device=0)).detach())
+            self._weight_format = "legacy_int8c_lora"
+            adapter_dir = self.cfg.paths.adapter_path()
+            dit_base_path = self.cfg.paths.dit_base_file()
+            print(
+                f"[RH-Serve:h3] Booting {self.n_gpus}-GPU ({self.topology}) legacy INT8c+LoRA weights "
+                f"(root={h3_root}, qwen_max_len={self.qwen_max_len})...",
+                flush=True,
+            )
 
-        ws_params = inspect.signature(NVFP4WeightStore.__init__).parameters
-        ws_kwargs: dict[str, Any] = {"do_rht": True}
-        if "n_gpus" in ws_params:
-            ws_kwargs["n_gpus"] = self.n_gpus
-        self.wstore = NVFP4WeightStore(self.dit, self.adapter, **ws_kwargs)
-        for k in list(self.dit.store.keys()):
-            if isinstance(k, tuple) and len(k) == 4 and k[0] in ("q", "s"):
-                del self.dit.store[k]
-        self.adapter.fused_parts.clear()
-        gc.collect()
-        for d in range(min(self.n_gpus, torch.cuda.device_count())):
-            with torch.cuda.device(d):
-                torch.cuda.empty_cache()
+            recipe = build_minimal_dit_recipe(extra)
+            rel_pairs, rel_manifest = load_release_adapter(adapter_dir)
+            factors = WorkflowFactors(())
+            _dummy_curves = {
+                f"blocks.{i}.adaln_proj.linear": (
+                    torch.full((16, 8), 1e-4),
+                    torch.full((96768, 16), 1e-4),
+                    torch.zeros(96768),
+                )
+                for i in range(50)
+            }
+            _dummy_curves["final_layer.adaln_proj.linear"] = (
+                torch.full((16, 8), 1e-4),
+                torch.full((10752, 16), 1e-4),
+                torch.zeros(10752),
+            )
+            for _t in ("dasiwa", "eros"):
+                factors.models[_t] = dict(ordinary={}, curves=_dummy_curves)
+                factors.records[_t] = dict(sha256="zero-strength-unused", metadata={}, path="unused")
+            factors.models[RELEASE_ADAPTER_TAG] = dict(ordinary=rel_pairs, curves={})
+            factors.records[RELEASE_ADAPTER_TAG] = dict(
+                sha256=rel_manifest["sha256"],
+                metadata=rel_manifest,
+                path=str(adapter_dir / "adapter.safetensors"),
+            )
+
+            cr_params = inspect.signature(ChainResident.__init__).parameters
+            cr_kwargs: dict[str, Any] = {"n_gpus": self.n_gpus} if "n_gpus" in cr_params else {}
+            self.dit = ChainResident("h3-model-server", h3_root, **cr_kwargs).load_workflow(
+                recipe, factors, dit_base_path=dit_base_path
+            )
+            self.dit.prepare_banks()
+            self.dit.optimized = True
+            bind_bounded_frontend(self.dit.model)
+            self.adapter = ChainAdapter(factors, {RELEASE_ADAPTER_TAG: 1.0}, "coarse", shared_a={})
+            self.adapter.mount_native(self.dit)
+            needed = sorted(
+                {model_time_f32(x) for x in (VIDEO_SIGMAS[:-1] + AUDIO_SIGMAS[:-1] + extra)}
+                | {f32(0.999), f32(1.0)}
+            )
+            self.dit.match_rows(self.dit.model.time_embedder(torch.tensor(needed, dtype=torch.float32, device=0)).detach())
+
+            ws_params = inspect.signature(NVFP4WeightStore.__init__).parameters
+            ws_kwargs: dict[str, Any] = {"do_rht": True}
+            if "n_gpus" in ws_params:
+                ws_kwargs["n_gpus"] = self.n_gpus
+            self.wstore = NVFP4WeightStore(self.dit, self.adapter, **ws_kwargs)
+            for k in list(self.dit.store.keys()):
+                if isinstance(k, tuple) and len(k) == 4 and k[0] in ("q", "s"):
+                    del self.dit.store[k]
+            self.adapter.fused_parts.clear()
+            gc.collect()
+            for d in range(min(self.n_gpus, torch.cuda.device_count())):
+                with torch.cuda.device(d):
+                    torch.cuda.empty_cache()
 
         # 2. Load 50L Qwen encoder (8-GPU TP8 or 4-GPU FP8 PP4)
         if self.n_gpus == 4:

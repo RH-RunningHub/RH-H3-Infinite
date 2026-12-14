@@ -64,6 +64,8 @@ class RealitaEngineAdapter(EngineAdapter):
         self.engine: Any = None
         self.vae: Any = None
         self.qwen_enc: Any = None
+        self._weight_format: str = "unloaded"
+        self._transformer_source: Path | None = None
         self._prefixes: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self._sessions: OrderedDict[str, dict[str, Any]] = OrderedDict()
 
@@ -80,6 +82,7 @@ class RealitaEngineAdapter(EngineAdapter):
             "engine": self.engine_name,
             "n_gpus": self.n_gpus,
             "topology": self.topology,
+            "weight_format": self._weight_format,
             "supports_9plus3": True,
             "supports_live_streaming": self.n_gpus >= 4,
             "live_mode": "realtime_33fps" if self.n_gpus == 8 else ("realtime_25fps" if self.n_gpus == 4 else "single_gpu_1pass"),
@@ -93,14 +96,42 @@ class RealitaEngineAdapter(EngineAdapter):
     def cached_prefixes(self) -> int:
         return len(self._prefixes)
 
+    def _resolve_transformer_source(self) -> Path:
+        from rh_infinite.common.kernel_loader import (
+            resolve_realita_model_dir,
+            resolve_realita_nvfp4_dir,
+            resolve_realita_nvfp4_path,
+        )
+        from rh_infinite.realita.core.quantize import is_realita_single_fp4
+
+        fp4_cand = (
+            self.cfg.paths.realita_nvfp4_file()
+            if (self.cfg is not None and hasattr(self.cfg, "paths") and hasattr(self.cfg.paths, "realita_nvfp4_file"))
+            else resolve_realita_nvfp4_path()
+        )
+        if fp4_cand is not None and fp4_cand.is_file() and is_realita_single_fp4(fp4_cand):
+            self._weight_format = "single_nvfp4"
+            return fp4_cand
+
+        legacy_nvfp4_dir = resolve_realita_nvfp4_dir()
+        if legacy_nvfp4_dir.is_dir():
+            self._weight_format = "legacy_nvfp4_dir"
+            return legacy_nvfp4_dir
+
+        self._weight_format = "legacy_bf16"
+        base = resolve_realita_model_dir()
+        sub = base / "transformer_realita"
+        return sub if sub.is_dir() else base
+
     def load_models(self) -> None:
         import torch
         from rh_infinite.common.kernel_loader import (
             configure_persistent_jit_cache,
             ensure_runtime_paths,
             resolve_model_root,
-            resolve_realita_nvfp4_dir,
+            resolve_realita_qwen_nvfp4_dir,
         )
+        from rh_infinite.realita.core.qwen_encoder import create_realita_qwen_encoder
         from rh_infinite.realita.core.unified_engine import UnifiedRealitaSM120Engine
         from rh_infinite.realita.core.vae_parallel import RealitaParallelVAE
 
@@ -108,17 +139,27 @@ class RealitaEngineAdapter(EngineAdapter):
         ensure_runtime_paths()
 
         t0 = time.perf_counter()
-        nvfp4_dir = resolve_realita_nvfp4_dir()
-        h3_root = self.cfg.paths.model_root_path() if (self.cfg is not None and hasattr(self.cfg, "paths")) else resolve_model_root()
+        transformer_source = self._resolve_transformer_source()
+        self._transformer_source = transformer_source
+        h3_root = (
+            self.cfg.paths.model_root_path()
+            if (self.cfg is not None and hasattr(self.cfg, "paths"))
+            else resolve_model_root()
+        )
+        qwen_nvfp4_dir = (
+            self.cfg.paths.realita_qwen_nvfp4_path()
+            if (self.cfg is not None and hasattr(self.cfg, "paths") and hasattr(self.cfg.paths, "realita_qwen_nvfp4_path"))
+            else resolve_realita_qwen_nvfp4_dir()
+        )
 
         print(
             f"[RH-Serve:realita] Booting {self.n_gpus}-GPU ({self.topology}, TP{self.tp_size}xCP{self.cp_size}) "
-            f"resident engine (nvfp4_dir={nvfp4_dir})...",
+            f"resident engine (weights={transformer_source}, fmt={self._weight_format})...",
             flush=True,
         )
 
         self.engine = UnifiedRealitaSM120Engine(
-            transformer_dir=nvfp4_dir,
+            transformer_dir=transformer_source,
             devs=self.devs,
             tp_size=self.tp_size,
             cp_size=self.cp_size,
@@ -131,15 +172,11 @@ class RealitaEngineAdapter(EngineAdapter):
             precision=self.vae_precision,
             init_resolution=(self.init_width, self.init_height),
         )
-
-        if self.n_gpus >= 4:
-            from rh_infinite.realita.core.qwen_encoder import Qwen3VLNVFP4PP4Encoder4GPU
-
-            self.qwen_enc = Qwen3VLNVFP4PP4Encoder4GPU(devs=self.devs[:4])
-        else:
-            from rh_infinite.realita.core.qwen_encoder import Qwen3VLSingleGPUEncoder
-
-            self.qwen_enc = Qwen3VLSingleGPUEncoder(device=self.devs[0])
+        self.qwen_enc = create_realita_qwen_encoder(
+            devs=self.devs[:4] if self.n_gpus >= 4 else (self.devs[0],),
+            h3_root=h3_root,
+            quant_root=qwen_nvfp4_dir,
+        )
 
         self.load_seconds = round(time.perf_counter() - t0, 2)
         self.ready = True
@@ -304,21 +341,27 @@ class RealitaEngineAdapter(EngineAdapter):
 
             with tempfile.TemporaryDirectory(prefix="rh_realita_srv_") as tmpd:
                 out_mp4 = Path(tmpd) / "win.mp4"
-                rcfg = RealitaSingleGPUConfig(
-                    duration_s=duration_s,
-                    width=req.width,
-                    height=req.height,
-                    task_mode=req.mode.upper().replace("REF", "Ref"),
-                    prompt=req.motion_text or req.prompt,
-                    global_prompt=pfx.get("base_prompt") or req.prompt,
-                    ref_images=[Path(p) for p in pfx.get("ref_image_paths", [])],
-                    ref_audio=Path(pfx["ref_audio_paths"][0]) if pfx.get("ref_audio_paths") else None,
-                    out_path=out_mp4,
-                    step_mode=self.step_mode,
-                    attn_backend=self.attn_backend,
-                    vae_precision=self.vae_precision,
-                    seed=req.seed,
-                )
+                rcfg_kwargs: dict[str, Any] = {
+                    "duration_s": duration_s,
+                    "width": req.width,
+                    "height": req.height,
+                    "task_mode": req.mode.upper().replace("REF", "Ref"),
+                    "prompt": req.motion_text or req.prompt,
+                    "global_prompt": pfx.get("base_prompt") or req.prompt,
+                    "ref_images": [Path(p) for p in pfx.get("ref_image_paths", [])],
+                    "ref_audio": Path(pfx["ref_audio_paths"][0]) if pfx.get("ref_audio_paths") else None,
+                    "out_path": out_mp4,
+                    "step_mode": self.step_mode,
+                    "attn_backend": self.attn_backend,
+                    "vae_precision": self.vae_precision,
+                    "seed": req.seed,
+                }
+                if (
+                    self._transformer_source is not None
+                    and "transformer_dir" in getattr(RealitaSingleGPUConfig, "__dataclass_fields__", {})
+                ):
+                    rcfg_kwargs["transformer_dir"] = self._transformer_source
+                rcfg = RealitaSingleGPUConfig(**rcfg_kwargs)
                 runner = RealitaSingleGPURunner(rcfg)
                 stats = runner.run()
                 timing = {

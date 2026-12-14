@@ -188,6 +188,7 @@ class H3TwoPassEngine:
         self,
         *,
         model_root: str | Path | None = None,
+        fp4_path: str | Path | None = None,
         hybrid_path: str | Path | None = None,
         adapter_dir: str | Path | None = None,
         upscaler_path: str | Path | None = None,
@@ -196,6 +197,7 @@ class H3TwoPassEngine:
         dit_engine: SingleGPUHybridExp4c | None = None,
     ) -> None:
         self.model_root = Path(model_root) if model_root is not None else resolve_model_root()
+        self.fp4_path = fp4_path
         self.hybrid_path = hybrid_path
         self.adapter_dir = adapter_dir
         self.upscaler_path = upscaler_path
@@ -223,6 +225,7 @@ class H3TwoPassEngine:
             self._dit = SingleGPUHybridExp4c(
                 self.hybrid_path,
                 self.adapter_dir,
+                fp4_path=self.fp4_path,
                 model_root=self.model_root,
                 max_m=self.max_m,
                 device=self.device_idx,

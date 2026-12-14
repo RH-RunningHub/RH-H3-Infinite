@@ -6,9 +6,10 @@ Subcommands:
   - `cinema`        : RH-H3 Infinite One-Prompt `9+3` Cinema (`--backend 1gpu|serve --tier 2+2|3+3|4+4`)
   - `generate`      : Single-GPU Long-Video Generation (`--engine realita|h3 --duration 5|15|30|60`)
   - `web`           : Bilingual Dual-Engine Demo Web Studio (`RH-H3 Infinite <-> SenseNova-Realita`)
+  - `quantize`      : Export universal single-file SM120 NVFP4 weights (`--engine h3|realita --output <file.safetensors>`)
   - `build-kernels` : Compile SM120 CUDA & OpenMP C++ kernels (`--all | --h3 | --realita`)
   - `doctor`        : Hardware, CUDA 13.0/SM120, PCIe ACS, 22 `.so`, deps & `.env` diagnostic check
-  - `download`      : Dual-mirror (`hf` / `modelscope`) Model Zoo & optional Host Assets downloader
+  - `download`      : Dual-mirror (`hf` / `modelscope`) Model Zoo & single-file NVFP4 downloader
 """
 
 from __future__ import annotations
@@ -28,10 +29,16 @@ from typing import Any
 from rh_infinite import __version__
 from rh_infinite.common.env_loader import get_llm_env, load_dotenv_if_present, resolve_repo_root
 from rh_infinite.common.kernel_loader import (
+    resolve_adapter_dir,
     resolve_deco_attention_dir,
+    resolve_h3_nvfp4_path,
     resolve_kernel_build_dir,
     resolve_model_path,
+    resolve_model_root,
     resolve_output_dir,
+    resolve_realita_model_dir,
+    resolve_realita_nvfp4_path,
+    resolve_realita_qwen_nvfp4_dir,
 )
 
 # Exact 22 active `.so` targets built by `kernels/build.sh --all` (19 H3 + 3 Realita)
@@ -67,26 +74,43 @@ ALL_KERNEL_LIBS: tuple[str, ...] = H3_KERNEL_LIBS + REALITA_KERNEL_LIBS
 
 # Dual-mirror Model Zoo catalog matching `.env.example` 1:1
 DOWNLOAD_CATALOG: dict[str, dict[str, str]] = {
+    "h3-fp4": {
+        "env_var": "H3_NVFP4_PATH",
+        "default_rel": "models/rh_h3_infinite_exp4c_g080_nvfp4.safetensors",
+        "filename": "rh_h3_infinite_exp4c_g080_nvfp4.safetensors",
+        "hf_repo": "RunningHubAI/RH-H3-Infinite-Weights",
+        "ms_repo": "RunningHubAI/RH-H3-Infinite-Weights",
+        "description": "Universal single-file RH-H3 Infinite NVFP4-RHT16 checkpoint (1/4/8-GPU, LoRA merged, zero INT8c/LoRA needed)",
+    },
+    "realita-fp4": {
+        "env_var": "REALITA_NVFP4_PATH",
+        "default_rel": "models/sensenova_realita_v1_nvfp4.safetensors",
+        "filename": "sensenova_realita_v1_nvfp4.safetensors",
+        "hf_repo": "RunningHubAI/RH-H3-Infinite-Weights",
+        "ms_repo": "RunningHubAI/RH-H3-Infinite-Weights",
+        "description": "Universal single-file SenseNova-Realita SM120 NVFP4-RHT16 checkpoint (1/4/8-GPU, embedded AdaLN, zero BF16 needed)",
+    },
     "h3": {
         "env_var": "H3_MODEL_DIR",
         "default_rel": "models/MiniMax-H3",
         "hf_repo": "MiniMaxAI/MiniMax-H3",
         "ms_repo": "MiniMaxAI/MiniMax-H3",
-        "description": "MiniMax-H3 base weights (DiT + Qwen3-VL text encoder + Video/Audio VAEs)",
+        "description": "MiniMax-H3 shared multimodal backbone (Video/Audio VAEs + Qwen3-VL text encoder + tokenizer/processor)",
     },
     "realita": {
         "env_var": "REALITA_MODEL_DIR",
         "default_rel": "models/SenseNova-Realita",
         "hf_repo": "SenseTime/SenseNova-Realita-V1.0",
         "ms_repo": "SenseTime/SenseNova-Realita-V1.0",
-        "description": "SenseNova-Realita V1.0 base weights (quantize to SM120 NVFP4 via rh_infinite.realita.core.quantize)",
+        "description": "Optional export-only SenseNova-Realita V1.0 BF16 source (export single-file NVFP4 via `rh-infinite quantize --engine realita`)",
     },
     "upscaler": {
         "env_var": "H3_UPSCALER_PATH",
-        "default_rel": "models/lbh_upscaler_2d",
+        "default_rel": "models/lbh_upscaler_2d.safetensors",
+        "filename": "MiniMax_H3_Latent_Upscaler_2D_Conv_v1.safetensors",
         "hf_repo": "RunningHubAI/RH-H3-Infinite-Weights",
         "ms_repo": "RunningHubAI/RH-H3-Infinite-Weights",
-        "description": "LBH-2D spatial latent upscaler + H3 release LoRA & INT8c artifacts",
+        "description": "LBH-2D pure-PyTorch spatial latent upscaler for Seam-Zero 2+2 / 3+3 / 4+4 & direct 1080p",
     },
     "assets": {
         "env_var": "H3_ASSETS_ROOT",
@@ -96,6 +120,25 @@ DOWNLOAD_CATALOG: dict[str, dict[str, str]] = {
         "description": "Optional multi-host portrait & voice asset packs (Kai, Marcus, Leo, Mika, Nightmarket)",
     },
 }
+
+
+def _peek_safetensors_format(path: Path) -> str:
+    """Zero-dependency peek into safetensors `__metadata__.format` for CPU-safe doctor checks."""
+    if not path.is_file() or path.suffix != ".safetensors":
+        return ""
+    try:
+        with path.open("rb") as fh:
+            hdr_len_raw = fh.read(8)
+            if len(hdr_len_raw) < 8:
+                return ""
+            hdr_len = int.from_bytes(hdr_len_raw, "little")
+            if hdr_len <= 0 or hdr_len > 64 * 1024 * 1024:
+                return ""
+            hdr = json.loads(fh.read(hdr_len).decode("utf-8"))
+            meta = hdr.get("__metadata__") or {}
+            return str(meta.get("format", ""))
+    except Exception:
+        return ""
 
 
 def _parse_res(res: str) -> tuple[int, int]:
@@ -240,11 +283,50 @@ def collect_doctor_report() -> dict[str, Any]:
 
     # 6. Model paths & `.env` configuration (redacted!)
     model_checks: dict[str, dict[str, Any]] = {}
+
+    h3_fp4 = resolve_h3_nvfp4_path()
+    model_checks["H3_NVFP4_PATH"] = {
+        "path": str(h3_fp4),
+        "exists": h3_fp4.is_file(),
+        "env_set": bool(os.environ.get("H3_NVFP4_PATH", "").strip()),
+        "tier": "primary",
+        "format": _peek_safetensors_format(h3_fp4) if h3_fp4.is_file() else "",
+        "size_gb": round(h3_fp4.stat().st_size / (1024**3), 2) if h3_fp4.is_file() else 0.0,
+    }
+
+    realita_fp4 = resolve_realita_nvfp4_path()
+    model_checks["REALITA_NVFP4_PATH"] = {
+        "path": str(realita_fp4),
+        "exists": realita_fp4.is_file(),
+        "env_set": bool(os.environ.get("REALITA_NVFP4_PATH", "").strip()),
+        "tier": "primary",
+        "format": _peek_safetensors_format(realita_fp4) if realita_fp4.is_file() else "",
+        "size_gb": round(realita_fp4.stat().st_size / (1024**3), 2) if realita_fp4.is_file() else 0.0,
+    }
+
     for kind, env_key in (
         ("h3", "H3_MODEL_DIR"),
+        ("h3_upscaler", "H3_UPSCALER_PATH"),
+    ):
+        p = resolve_model_path(kind)
+        model_checks[env_key] = {
+            "path": str(p),
+            "exists": p.exists(),
+            "env_set": bool(os.environ.get(env_key, "").strip()),
+            "tier": "shared",
+        }
+
+    qwen_nvfp4 = resolve_realita_qwen_nvfp4_dir()
+    model_checks["REALITA_QWEN_NVFP4_DIR"] = {
+        "path": str(qwen_nvfp4) if qwen_nvfp4 is not None else "",
+        "exists": bool(qwen_nvfp4 is not None and qwen_nvfp4.is_dir()),
+        "env_set": bool(os.environ.get("REALITA_QWEN_NVFP4_DIR", "").strip()),
+        "tier": "optional",
+    }
+
+    for kind, env_key in (
         ("h3_lora", "H3_LORA_PATH"),
         ("h3_int8c", "H3_INT8C_DIR"),
-        ("h3_upscaler", "H3_UPSCALER_PATH"),
         ("realita", "REALITA_MODEL_DIR"),
         ("realita_nvfp4", "REALITA_NVFP4_DIR"),
     ):
@@ -253,7 +335,28 @@ def collect_doctor_report() -> dict[str, Any]:
             "path": str(p),
             "exists": p.exists(),
             "env_set": bool(os.environ.get(env_key, "").strip()),
+            "tier": "legacy",
         }
+
+    h3_single_fp4_ready = bool(model_checks["H3_NVFP4_PATH"]["exists"] and model_checks["H3_MODEL_DIR"]["exists"])
+    h3_legacy_ready = bool(model_checks["H3_MODEL_DIR"]["exists"] and model_checks["H3_LORA_PATH"]["exists"])
+    realita_single_fp4_ready = bool(
+        model_checks["REALITA_NVFP4_PATH"]["exists"] and model_checks["H3_MODEL_DIR"]["exists"]
+    )
+    realita_legacy_ready = bool(
+        (model_checks["REALITA_NVFP4_DIR"]["exists"] or model_checks["REALITA_MODEL_DIR"]["exists"])
+        and model_checks["H3_MODEL_DIR"]["exists"]
+    )
+    readiness = {
+        "h3_single_fp4_ready": h3_single_fp4_ready,
+        "h3_legacy_ready": h3_legacy_ready,
+        "h3_ready": h3_single_fp4_ready or h3_legacy_ready,
+        "h3_upscaler_ready": bool(model_checks["H3_UPSCALER_PATH"]["exists"]),
+        "realita_single_fp4_ready": realita_single_fp4_ready,
+        "realita_legacy_ready": realita_legacy_ready,
+        "realita_ready": realita_single_fp4_ready or realita_legacy_ready,
+        "single_fp4_mode": h3_single_fp4_ready or realita_single_fp4_ready,
+    }
 
     llm = get_llm_env()
     env_info = {
@@ -280,6 +383,7 @@ def collect_doctor_report() -> dict[str, Any]:
         "kernels": kernels_info,
         "dependencies": deps_info,
         "models": model_checks,
+        "readiness": readiness,
         "env": env_info,
         "hosts": {
             "total": len(hosts),
@@ -300,6 +404,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         dp = report["dependencies"]
         ev = report["env"]
         hs = report["hosts"]
+        rd = report["readiness"]
 
         print(f"=== RH-H3-Infinite Doctor v{py['rh_infinite_version']} ===")
         print(f"Python       : {py['version']} ({py['platform']})")
@@ -328,10 +433,27 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             f"diffusers={'OK' if dp['diffusers_installed'] else 'not installed'} | "
             f"fastapi={'OK' if dp['fastapi_installed'] else 'not installed'}"
         )
+        print(
+            f"Single-FP4   : H3={'OK' if rd['h3_single_fp4_ready'] else 'not configured'} | "
+            f"Realita={'OK' if rd['realita_single_fp4_ready'] else 'not configured'} | "
+            f"Upscaler={'OK' if rd['h3_upscaler_ready'] else 'MISSING'}"
+        )
         print("Models (.env):")
         for k, m in report["models"].items():
-            mark = "OK" if m["exists"] else "MISSING"
-            print(f"  - {k:<18} [{mark:<7}] {m['path']}")
+            tier = m.get("tier", "shared")
+            if m["exists"]:
+                extra = f" ({m['size_gb']} GiB, fmt={m['format']})" if m.get("format") else ""
+                mark = "OK"
+            elif tier == "optional":
+                extra = " (optional; falls back to H3_MODEL_DIR/text_encoder)"
+                mark = "OPT"
+            elif tier == "legacy":
+                extra = " (optional / export-only legacy fallback)"
+                mark = "LEGACY"
+            else:
+                extra = ""
+                mark = "MISSING"
+            print(f"  - {k:<22} [{mark:<7}] {m['path'] or '<unset>'}{extra}")
         print(
             f"LLM & Server : H3_LLM_API_KEY={'SET' if ev['H3_LLM_API_KEY_set'] else 'UNSET'} | "
             f"H3_LLM_BASE_URL={ev['H3_LLM_BASE_URL']} | H3_LLM_MODEL={ev['H3_LLM_MODEL']} | "
@@ -347,10 +469,22 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             )
 
     if args.strict:
+        models = report["models"]
+        # Validate explicitly configured single-file NVFP4 & shared backbone paths;
+        # legacy export-only env vars (H3_INT8C_DIR, H3_LORA_PATH, REALITA_MODEL_DIR, REALITA_NVFP4_DIR)
+        # are NEVER required when single-file FP4 weights are configured.
+        weights_ok = True
+        if models["H3_NVFP4_PATH"]["env_set"]:
+            weights_ok = weights_ok and models["H3_NVFP4_PATH"]["exists"] and models["H3_MODEL_DIR"]["exists"]
+        if models["REALITA_NVFP4_PATH"]["env_set"]:
+            weights_ok = weights_ok and models["REALITA_NVFP4_PATH"]["exists"] and models["H3_MODEL_DIR"]["exists"]
+        if models["H3_UPSCALER_PATH"]["env_set"]:
+            weights_ok = weights_ok and models["H3_UPSCALER_PATH"]["exists"]
         ok = (
             report["torch"]["cuda_available"]
             and report["kernels"]["missing_count"] == 0
             and report["dependencies"]["deco_attention_present"]
+            and weights_ok
         )
         return 0 if ok else 1
     return 0
@@ -651,6 +785,52 @@ def _cmd_build_kernels(args: argparse.Namespace) -> int:
     return int(proc.returncode)
 
 
+def _cmd_quantize(args: argparse.Namespace) -> int:
+    """Export a universal single-file SM120 NVFP4-RHT16 `.safetensors` checkpoint (`1 / 4 / 8`-GPU)."""
+    eng = args.engine.strip().lower()
+    if eng == "h3":
+        from rh_infinite.h3_infinite.core.fp4_checkpoint import export_h3_single_fp4
+
+        out_path = Path(args.output).expanduser().resolve() if args.output else resolve_h3_nvfp4_path()
+        int8c_path = (
+            Path(args.int8c_path).expanduser().resolve()
+            if args.int8c_path
+            else resolve_model_path("h3_int8c")
+        )
+        lora_dir = Path(args.lora_dir).expanduser().resolve() if args.lora_dir else resolve_adapter_dir()
+        model_root = Path(args.model_root).expanduser().resolve() if args.model_root else resolve_model_root()
+        res = export_h3_single_fp4(
+            int8c_path=int8c_path,
+            lora_dir=lora_dir,
+            model_root=model_root,
+            output_path=out_path,
+            device=int(args.device),
+            do_rht=not bool(args.no_rht),
+        )
+        print(json.dumps(res if isinstance(res, dict) else {"output_path": str(res)}, ensure_ascii=False, indent=2, default=str))
+        return 0
+
+    from rh_infinite.realita.core.quantize import export_realita_single_fp4
+
+    out_path = Path(args.output).expanduser().resolve() if args.output else resolve_realita_nvfp4_path()
+    if args.bf16_dir:
+        bf16_dir = Path(args.bf16_dir).expanduser().resolve()
+    else:
+        base = resolve_realita_model_dir()
+        sub = base / "transformer_realita"
+        bf16_dir = sub if sub.is_dir() else base
+    adaln_dir = Path(args.adaln_dir).expanduser().resolve() if args.adaln_dir else None
+    res = export_realita_single_fp4(
+        bf16_transformer_dir=bf16_dir,
+        output_path=out_path,
+        adaln_dir=adaln_dir,
+        do_rht=not bool(args.no_rht),
+        device=int(args.device),
+    )
+    print(json.dumps(res if isinstance(res, dict) else {"output_path": str(res)}, ensure_ascii=False, indent=2, default=str))
+    return 0
+
+
 def _cmd_download(args: argparse.Namespace) -> int:
     targets = list(DOWNLOAD_CATALOG.keys()) if args.target == "all" else [args.target]
     source = args.source.strip().lower()
@@ -659,11 +839,14 @@ def _cmd_download(args: argparse.Namespace) -> int:
     for tgt in targets:
         spec = DOWNLOAD_CATALOG[tgt]
         repo_id = spec["hf_repo"] if source == "hf" else spec["ms_repo"]
+        filename = spec.get("filename")
         env_override = os.environ.get(spec["env_var"], "").strip()
         if args.out_dir:
             dst = Path(args.out_dir).expanduser().resolve()
-            if len(targets) > 1:
+            if len(targets) > 1 and not filename:
                 dst = dst / tgt
+            elif filename and dst.suffix != ".safetensors":
+                dst = dst / filename
         elif env_override:
             p = Path(env_override).expanduser()
             dst = p.resolve() if p.is_absolute() else (repo_root / p).resolve()
@@ -675,16 +858,27 @@ def _cmd_download(args: argparse.Namespace) -> int:
         if args.dry_run:
             continue
 
-        dst.mkdir(parents=True, exist_ok=True)
+        if filename:
+            target_dir = dst.parent if dst.suffix == ".safetensors" else dst
+            target_dir.mkdir(parents=True, exist_ok=True)
+            allow_patterns: list[str] | None = [filename, f"{filename}.sha256"]
+        else:
+            target_dir = dst
+            target_dir.mkdir(parents=True, exist_ok=True)
+            allow_patterns = None
+
         if source == "hf":
             try:
                 from huggingface_hub import snapshot_download
 
-                snapshot_download(repo_id=repo_id, local_dir=str(dst))
+                dl_kwargs: dict[str, Any] = {"repo_id": repo_id, "local_dir": str(target_dir)}
+                if allow_patterns is not None:
+                    dl_kwargs["allow_patterns"] = allow_patterns
+                snapshot_download(**dl_kwargs)
             except ImportError:
                 print(
                     f"[HINT] `huggingface_hub` not installed. Run:\n"
-                    f"  pip install huggingface-hub && hf download {repo_id} --local-dir {dst}",
+                    f"  pip install huggingface-hub && hf download {repo_id} --local-dir {target_dir}",
                     file=sys.stderr,
                 )
                 return 1
@@ -692,11 +886,14 @@ def _cmd_download(args: argparse.Namespace) -> int:
             try:
                 from modelscope.hub.snapshot_download import snapshot_download as ms_snapshot_download
 
-                ms_snapshot_download(model_id=repo_id, local_dir=str(dst))
+                dl_kwargs = {"model_id": repo_id, "local_dir": str(target_dir)}
+                if allow_patterns is not None:
+                    dl_kwargs["allow_patterns"] = allow_patterns
+                ms_snapshot_download(**dl_kwargs)
             except ImportError:
                 print(
                     f"[HINT] `modelscope` not installed. Run:\n"
-                    f"  pip install modelscope && modelscope download --model {repo_id} --local_dir {dst}",
+                    f"  pip install modelscope && modelscope download --model {repo_id} --local_dir {target_dir}",
                     file=sys.stderr,
                 )
                 return 1
@@ -801,7 +998,38 @@ def build_parser() -> argparse.ArgumentParser:
     p_web.add_argument("--model-server-url", default=None)
     p_web.set_defaults(func=_cmd_web)
 
-    # 6. build-kernels
+    # 6. quantize
+    p_q = sub.add_parser(
+        "quantize",
+        help="Export universal single-file SM120 NVFP4-RHT16 weights (1/4/8-GPU compatible)",
+    )
+    p_q.add_argument("--engine", required=True, choices=["h3", "realita"], help="Target engine to export")
+    p_q.add_argument(
+        "--output",
+        "-o",
+        default=None,
+        help="Destination `.safetensors` file path (defaults to H3_NVFP4_PATH or REALITA_NVFP4_PATH)",
+    )
+    p_q.add_argument("--device", type=int, default=0, help="CUDA device index for NVFP4-RHT16 quantization")
+    p_q.add_argument("--int8c-path", default=None, help="[H3] Source INT8c UNet file/dir (default: H3_INT8C_DIR)")
+    p_q.add_argument("--lora-dir", default=None, help="[H3] Source exp4c_g080 LoRA dir (default: H3_LORA_PATH)")
+    p_q.add_argument("--model-root", default=None, help="[H3] Source MiniMax-H3 dir (default: H3_MODEL_DIR)")
+    p_q.add_argument(
+        "--bf16-dir",
+        "--src",
+        dest="bf16_dir",
+        default=None,
+        help="[Realita] Source BF16 transformer_realita directory (default: REALITA_MODEL_DIR/transformer_realita)",
+    )
+    p_q.add_argument(
+        "--adaln-dir",
+        default=None,
+        help="[Realita] Optional directory containing precomputed adaln_cache*.pt tables",
+    )
+    p_q.add_argument("--no-rht", action="store_true", help="[Realita] Disable RHT-16 rotation (not recommended)")
+    p_q.set_defaults(func=_cmd_quantize)
+
+    # 7. build-kernels
     p_bk = sub.add_parser("build-kernels", help="Compile Blackwell SM120 CUDA & OpenMP C++ kernels")
     grp = p_bk.add_mutually_exclusive_group()
     grp.add_argument("--all", action="store_true", help="Build all 22 H3 + Realita kernels (default)")
@@ -812,15 +1040,23 @@ def build_parser() -> argparse.ArgumentParser:
     p_bk.add_argument("--jobs", type=int, default=8)
     p_bk.set_defaults(func=_cmd_build_kernels)
 
-    # 7. doctor
+    # 8. doctor
     p_doc = sub.add_parser("doctor", help="Check Python, CUDA 13.0/SM120, PCIe ACS, 22 .so kernels, deps & .env")
     p_doc.add_argument("--json", action="store_true", help="Emit machine-readable JSON diagnostics")
-    p_doc.add_argument("--strict", action="store_true", help="Exit non-zero if CUDA or compiled kernels are missing")
+    p_doc.add_argument(
+        "--strict",
+        action="store_true",
+        help="Exit non-zero if CUDA, compiled kernels, or configured single-file NVFP4 weights are missing",
+    )
     p_doc.set_defaults(func=_cmd_doctor)
 
-    # 8. download
-    p_dl = sub.add_parser("download", help="Download base weights, upscaler, or optional host asset packs")
-    p_dl.add_argument("--target", required=True, choices=["h3", "realita", "upscaler", "assets", "all"])
+    # 9. download
+    p_dl = sub.add_parser("download", help="Download single-file NVFP4 weights, base models, upscaler, or host assets")
+    p_dl.add_argument(
+        "--target",
+        required=True,
+        choices=["h3-fp4", "realita-fp4", "h3", "realita", "upscaler", "assets", "all"],
+    )
     p_dl.add_argument("--source", default="hf", choices=["hf", "modelscope"])
     p_dl.add_argument("--out-dir", default=None)
     p_dl.add_argument("--dry-run", action="store_true")

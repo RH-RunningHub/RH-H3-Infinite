@@ -1,11 +1,15 @@
-"""Direct BF16 -> SM120 NVFP4-RHT16 Sharded Weight Store & Dynamic-M TP1/TP2/TP4/TP8 Linear Pipeline.
+"""Universal Single-File / Legacy / BF16 SM120 NVFP4-RHT16 Weight Store & Dynamic-M TP1/TP2/TP4/TP8 Pipeline.
 
-Loads either pre-quantized SM120 NVFP4-RHT16 safetensors (~1.5s fast-path) or directly from
-SenseNova-Realita BF16 `transformer_realita/*.safetensors`:
-  - Zero INT8 intermediate quantization loss.
-  - Skips the 23.2 GiB `adaln_proj` weights completely (replaced by compact `RealitaAdaLNCache`).
-  - Exact TP sharding for QKV and SwiGLU (`val_shard | gate_shard`).
-  - Supports optional `keep_bf16_layers` (e.g., `{0, 49}`) for mixed-precision evaluation.
+Loads either:
+  1. Universal single-file SM120 NVFP4-RHT16 safetensors (`sensenova_realita_v1_nvfp4.safetensors`,
+     ~12 GB, topology-agnostic across `tp_size in {1, 2, 4, 8}`, zero online quantization, ~1.5s load),
+  2. Legacy pre-quantized TP-sharded directory (`nvfp4_manifest.json`), or
+  3. Direct BF16 `transformer_realita/*.safetensors` fallback (quantizing online on GPU).
+
+Tile contract (`kernels/realita_sm120/realita_nvfp4.cu`):
+  - `q`: `uint8` shape `[N, K // 2]`
+  - `sf`: `uint8` SWIZZLE_32_4_4 tiled buffer, exact logical tile view `[N // 128, K // 64, 512]`
+  - `sg`: `float32` shape `[1]` (`s_glob`)
 """
 from __future__ import annotations
 
@@ -14,13 +18,21 @@ import json
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import Any
 
 import torch
 from safetensors import safe_open
 
 from kernels._lib_resolver import resolve_kernel_so
 
-from .compat import resolve_realita_model_dir, resolve_realita_transformer_dir
+from .compat import (
+    DEFAULT_REALITA_NVFP4_FILENAME,
+    resolve_realita_model_dir,
+    resolve_realita_nvfp4_path,
+    resolve_realita_transformer_dir,
+)
+
+REALITA_SINGLE_FP4_FORMAT: str = "sensenova_realita_nvfp4_rht16_v1"
 
 _LIB = None
 
@@ -94,6 +106,168 @@ def _check(rc: int, what: str) -> None:
         raise RuntimeError(f"{what} failed with rc={rc}")
 
 
+def _read_safetensors_metadata(path: Path) -> dict[str, str]:
+    with safe_open(str(path), framework="pt", device="cpu") as f:
+        return dict(f.metadata() or {})
+
+
+def resolve_realita_single_fp4_file(path: str | Path | None) -> Path | None:
+    """Return the universal single-file NVFP4 `.safetensors` path if `path` is one (or a dir containing it)."""
+    if path is None or not str(path).strip():
+        return None
+    p = Path(path).expanduser()
+    cand: Path | None = None
+    if p.is_file():
+        cand = p
+    elif p.is_dir():
+        c = p / DEFAULT_REALITA_NVFP4_FILENAME
+        if c.is_file():
+            cand = c
+    if cand is None:
+        return None
+    try:
+        meta = _read_safetensors_metadata(cand)
+    except Exception:
+        return None
+    if meta.get("format") == REALITA_SINGLE_FP4_FORMAT:
+        return cand
+    return None
+
+
+def is_realita_single_fp4(path: str | Path) -> bool:
+    """Return True iff `path` is a universal single-file SenseNova-Realita NVFP4-RHT16 checkpoint."""
+    return resolve_realita_single_fp4_file(path) is not None
+
+
+def read_realita_transformer_config(path: str | Path) -> dict[str, Any]:
+    """Read Realita transformer `config.json` from embedded single-FP4 metadata or disk `config.json`."""
+    fp4 = resolve_realita_single_fp4_file(path)
+    if fp4 is not None:
+        meta = _read_safetensors_metadata(fp4)
+        cfg_raw = meta.get("transformer_config_json", "").strip()
+        if cfg_raw:
+            return json.loads(cfg_raw)
+    p = Path(path).expanduser()
+    cfg_p = (p / "config.json") if p.is_dir() else (p.parent / "config.json")
+    if cfg_p.is_file():
+        return json.loads(cfg_p.read_text(encoding="utf-8"))
+    raise FileNotFoundError(
+        f"Missing Realita transformer config at '{path}' (expected embedded 'transformer_config_json' "
+        "in single-file NVFP4 metadata or 'config.json' on disk)."
+    )
+
+
+def slice_realita_nvfp4_gather(
+    q: torch.Tensor,
+    sf: torch.Tensor,
+    sg: torch.Tensor,
+    tp_rank: int,
+    tp_size: int,
+    num_parts: int = 1,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Pure-PyTorch N-tile gather slicer for topology-agnostic SM120 NVFP4-RHT16 weights.
+
+    Slices `[N, K // 2]` packed FP4 data and `[N // 128, K // 64, 512]` SWIZZLE_32_4_4 scale tiles
+    for column-parallel projections (`num_parts=3` for `[Q, K, V]`, `num_parts=2` for `[val, gate]`,
+    `num_parts=1` for contiguous column-parallel). Works on CPU and CUDA without kernel calls.
+    """
+    if q.ndim != 2:
+        raise ValueError(f"Expected 2D packed FP4 weight q [N, K//2], got shape {tuple(q.shape)}")
+    N, k_half = int(q.shape[0]), int(q.shape[1])
+    K = k_half * 2
+    if N % 128 != 0 or K % 64 != 0:
+        raise ValueError(f"NVFP4 gather weight shape {(N, K)} must satisfy N % 128 == 0 and K % 64 == 0")
+    if tp_size < 1 or not (0 <= tp_rank < tp_size):
+        raise ValueError(f"Invalid tp_rank={tp_rank} for tp_size={tp_size}")
+    if num_parts < 1 or N % (num_parts * tp_size) != 0:
+        raise ValueError(f"N={N} is not divisible by num_parts*tp_size ({num_parts}*{tp_size})")
+
+    part_rows = N // num_parts
+    local_part_rows = part_rows // tp_size
+    if local_part_rows % 128 != 0:
+        raise ValueError(
+            f"Per-rank part row count {local_part_rows} (N={N}, num_parts={num_parts}, tp={tp_size}) "
+            "must be divisible by 128 for SWIZZLE_32_4_4 tile slicing"
+        )
+
+    expected_sf = N * (K // 16)
+    if int(sf.numel()) != expected_sf:
+        raise ValueError(f"Expected sf numel={expected_sf} for {(N, K)}, got {int(sf.numel())}")
+    sf_3d = sf.reshape(N // 128, K // 64, 512)
+
+    if tp_size == 1:
+        return q.contiguous(), sf_3d.contiguous(), sg.contiguous()
+
+    part_mt = part_rows // 128
+    local_mt = local_part_rows // 128
+    if num_parts == 1:
+        r0 = tp_rank * local_part_rows
+        mt0 = tp_rank * local_mt
+        return (
+            q[r0 : r0 + local_part_rows].contiguous(),
+            sf_3d[mt0 : mt0 + local_mt].contiguous(),
+            sg.contiguous(),
+        )
+
+    q_parts = []
+    sf_parts = []
+    for p in range(num_parts):
+        r0 = p * part_rows + tp_rank * local_part_rows
+        mt0 = p * part_mt + tp_rank * local_mt
+        q_parts.append(q[r0 : r0 + local_part_rows])
+        sf_parts.append(sf_3d[mt0 : mt0 + local_mt])
+    return (
+        torch.cat(q_parts, dim=0).contiguous(),
+        torch.cat(sf_parts, dim=0).contiguous(),
+        sg.contiguous(),
+    )
+
+
+def slice_realita_nvfp4_row(
+    q: torch.Tensor,
+    sf: torch.Tensor,
+    sg: torch.Tensor,
+    tp_rank: int,
+    tp_size: int,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Pure-PyTorch K-tile row-parallel slicer for topology-agnostic SM120 NVFP4-RHT16 weights (`wo`, `wdown`).
+
+    Slices `[N, K // 2]` packed FP4 data along columns (`K // tp_size`) and `[N // 128, K // 64, 512]`
+    SWIZZLE_32_4_4 scale tiles along `K`-tiles (`(K // tp_size) // 64`). Works on CPU and CUDA.
+    """
+    if q.ndim != 2:
+        raise ValueError(f"Expected 2D packed FP4 weight q [N, K//2], got shape {tuple(q.shape)}")
+    N, k_half = int(q.shape[0]), int(q.shape[1])
+    K = k_half * 2
+    if N % 128 != 0 or K % 64 != 0:
+        raise ValueError(f"NVFP4 row weight shape {(N, K)} must satisfy N % 128 == 0 and K % 64 == 0")
+    if tp_size < 1 or not (0 <= tp_rank < tp_size):
+        raise ValueError(f"Invalid tp_rank={tp_rank} for tp_size={tp_size}")
+    if K % tp_size != 0 or (K // tp_size) % 64 != 0:
+        raise ValueError(
+            f"Per-rank K={K // tp_size} (K={K}, tp={tp_size}) must be divisible by 64 for SWIZZLE_32_4_4 tile slicing"
+        )
+
+    expected_sf = N * (K // 16)
+    if int(sf.numel()) != expected_sf:
+        raise ValueError(f"Expected sf numel={expected_sf} for {(N, K)}, got {int(sf.numel())}")
+    sf_3d = sf.reshape(N // 128, K // 64, 512)
+
+    if tp_size == 1:
+        return q.contiguous(), sf_3d.contiguous(), sg.contiguous()
+
+    local_k = K // tp_size
+    local_k_half = local_k // 2
+    local_kt = local_k // 64
+    k0 = tp_rank * local_k_half
+    kt0 = tp_rank * local_kt
+    return (
+        q[:, k0 : k0 + local_k_half].contiguous(),
+        sf_3d[:, kt0 : kt0 + local_kt, :].contiguous(),
+        sg.contiguous(),
+    )
+
+
 def quantize_weight_nvfp4(w_bf16: torch.Tensor, dev: int, do_rht: bool = True) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Quantize a BF16 weight matrix `[N, K]` on GPU `dev` directly to SM120 NVFP4-RHT16 `(q, sf, s_glob)`."""
     N, K = w_bf16.shape
@@ -117,7 +291,17 @@ def quantize_weight_nvfp4(w_bf16: torch.Tensor, dev: int, do_rht: bool = True) -
 
 
 class RealitaNVFP4WeightStore:
-    """Loads 50-layer SenseNova-Realita weights directly into TP1/TP2/TP4/TP8 SM120 NVFP4-RHT16 + per-layer norms."""
+    """Loads 50-layer SenseNova-Realita weights into TP1/TP2/TP4/TP8 SM120 NVFP4-RHT16 + per-layer norms.
+
+    Supports:
+      1. Universal single-file `.safetensors` (`sensenova_realita_v1_nvfp4.safetensors`, any `tp_size in {1, 2, 4, 8}`)
+      2. Legacy TP-sharded directory (`nvfp4_manifest.json`)
+      3. Direct BF16 `transformer_realita/` fallback
+    """
+
+    @staticmethod
+    def is_single_fp4(path: str | Path) -> bool:
+        return is_realita_single_fp4(path)
 
     def __init__(
         self,
@@ -135,7 +319,18 @@ class RealitaNVFP4WeightStore:
         self.do_rht = bool(do_rht)
         self.keep_bf16_layers = set(keep_bf16_layers or ())
 
-        cfg = json.loads((self.tr_dir / "config.json").read_text())
+        fp4_file = resolve_realita_single_fp4_file(self.tr_dir)
+        if fp4_file is None and not self.tr_dir.exists():
+            env_fp4 = resolve_realita_single_fp4_file(resolve_realita_nvfp4_path())
+            if env_fp4 is not None:
+                self.tr_dir = env_fp4
+                fp4_file = env_fp4
+
+        cfg = read_realita_transformer_config(fp4_file if fp4_file is not None else self.tr_dir)
+        self.cfg: dict[str, Any] = dict(cfg)
+        self.source_format: str = "bf16"
+        self.single_fp4_path: Path | None = None
+
         self.num_layers = int(cfg["num_layers"])
         self.hidden_size = int(cfg["hidden_size"])
         self.num_heads = int(cfg["num_attention_heads"])
@@ -151,11 +346,27 @@ class RealitaNVFP4WeightStore:
         self.eng = ctypes.c_void_p()
         _check(_lib().realita_engine_create(self.tp_size, dev_arr, ctypes.byref(self.eng)), "realita_engine_create")
 
-        # Fast-path: load directly from pre-quantized SM120 NVFP4-RHT16 safetensors (~1.5s, zero quantization)
-        manifest_path = self.tr_dir / "nvfp4_manifest.json"
+        # Fast-path 1: Universal single-file SM120 NVFP4-RHT16 checkpoint (supports ANY tp_size in 1/2/4/8!)
+        if fp4_file is not None and not self.keep_bf16_layers:
+            meta = _read_safetensors_metadata(fp4_file)
+            file_do_rht = meta.get("do_rht", "true").strip().lower() == "true"
+            if file_do_rht == self.do_rht:
+                self.source_format = "single_fp4"
+                self.single_fp4_path = fp4_file
+                self._load_single_fp4(fp4_file, t0)
+                return
+            print(
+                f"[RealitaNVFP4WeightStore] Single-file FP4 do_rht={file_do_rht} != requested do_rht={self.do_rht}; "
+                "falling back to BF16 source if available",
+                flush=True,
+            )
+
+        # Fast-path 2: Legacy TP-sharded pre-quantized SM120 NVFP4-RHT16 directory (~1.5s, fixed TP)
+        manifest_path = (self.tr_dir / "nvfp4_manifest.json") if self.tr_dir.is_dir() else Path("__nonexistent__")
         if manifest_path.is_file() and not self.keep_bf16_layers:
             manifest = json.loads(manifest_path.read_text())
             if int(manifest.get("tp_size", -1)) == self.tp_size and bool(manifest.get("do_rht", True)) == self.do_rht:
+                self.source_format = "legacy_prequantized"
                 self._load_prequantized(manifest, t0)
                 return
             src_fb = manifest.get("source_bf16_dir")
@@ -175,7 +386,11 @@ class RealitaNVFP4WeightStore:
                 )
                 self.tr_dir = env_bf16
 
-        index_file = self.tr_dir / "diffusion_pytorch_model.safetensors.index.json"
+        index_file = (
+            (self.tr_dir / "diffusion_pytorch_model.safetensors.index.json")
+            if self.tr_dir.is_dir()
+            else Path("__nonexistent__")
+        )
         if not index_file.is_file():
             env_bf16 = resolve_realita_model_dir() / "transformer_realita"
             if (env_bf16 / "diffusion_pytorch_model.safetensors.index.json").is_file():
@@ -184,7 +399,8 @@ class RealitaNVFP4WeightStore:
             else:
                 raise FileNotFoundError(
                     f"Missing BF16 safetensors index '{index_file}' for tp_size={self.tp_size}. "
-                    "Set REALITA_MODEL_DIR to your SenseNova-Realita-V1.0 directory or quantize for this TP size."
+                    "Set REALITA_NVFP4_PATH to your universal single-file sensenova_realita_v1_nvfp4.safetensors "
+                    "or set REALITA_MODEL_DIR to your SenseNova-Realita-V1.0 directory."
                 )
 
         idx = json.loads(index_file.read_text())["weight_map"]
@@ -282,6 +498,165 @@ class RealitaNVFP4WeightStore:
             flush=True,
         )
 
+    def _load_single_fp4(self, fp4_file: Path, t0: float) -> None:
+        """Fast topology-agnostic loader for universal single-file SM120 NVFP4-RHT16 checkpoint (tp in 1/2/4/8)."""
+        self.w_nvfp4 = {}
+        self.w_bf16 = {}
+        self.norms = {}
+        self.non_block_sd = {}
+
+        # 1. Load non-block weights (proj_in/out, audio_proj, context_embedder, norm_out.norm, token_refiner) on CPU.
+        # Embedded time_embedder.* and norm_out.linear.* stay in the safetensors file for RealitaAdaLNCache.
+        with safe_open(str(fp4_file), framework="pt", device="cpu") as f:
+            for k in f.keys():
+                if not k.startswith("non_block."):
+                    continue
+                sub = k[len("non_block."):]
+                if sub.startswith("time_embedder.") or sub in ("norm_out.linear.weight", "norm_out.linear.bias"):
+                    continue
+                self.non_block_sd[sub] = f.get_tensor(k).clone()
+
+        # 2. TP1 zero-slice fast-path: stream directly from safetensors -> GPU with zero CPU intermediate copies!
+        if self.tp_size == 1:
+            dev = self.devs[0]
+            with torch.cuda.device(dev):
+                with safe_open(str(fp4_file), framework="pt", device=f"cuda:{dev}") as f:
+                    for li in range(self.num_layers):
+                        p = f"blocks.{li}"
+                        self.norms[li, 0] = {
+                            nm: f.get_tensor(f"{p}.{nm}").to(dtype=torch.bfloat16).contiguous()
+                            for nm in ("norm1", "norm2", "norm_q", "norm_k")
+                        }
+                        for kind in ("wqkv", "wup"):
+                            self.w_nvfp4[li, 0, kind] = (
+                                f.get_tensor(f"{p}.{kind}.q").contiguous(),
+                                f.get_tensor(f"{p}.{kind}.sf").contiguous(),
+                                f.get_tensor(f"{p}.{kind}.sg").contiguous(),
+                            )
+                        for kind in ("wo", "wdown"):
+                            self.w_nvfp4[li, 0, kind] = (
+                                (
+                                    f.get_tensor(f"{p}.{kind}.q").contiguous(),
+                                    f.get_tensor(f"{p}.{kind}.sf").contiguous(),
+                                    f.get_tensor(f"{p}.{kind}.sg").contiguous(),
+                                ),
+                            )
+                torch.cuda.synchronize(dev)
+        else:
+            # 3. TP2 / TP4 / TP8 parallel N-tile gather slicing directly from safetensors mmap per GPU rank
+            inner = self.num_heads * self.head_dim
+            inner_mt = inner // 128
+            ffn = self.ffn_dim
+            ffn_mt = ffn // 128
+
+            def _load_gather_rank(t: int) -> None:
+                dev = self.devs[t]
+                i0, i1 = t * self.inner_local, (t + 1) * self.inner_local
+                imt0, imt1 = i0 // 128, i1 // 128
+                f0, f1 = t * self.ffn_local, (t + 1) * self.ffn_local
+                fmt0, fmt1 = f0 // 128, f1 // 128
+                with torch.cuda.device(dev):
+                    with safe_open(str(fp4_file), framework="pt", device="cpu") as f:
+                        for li in range(self.num_layers):
+                            p = f"blocks.{li}"
+                            self.norms[li, t] = {
+                                nm: f.get_tensor(f"{p}.{nm}").to(device=dev, dtype=torch.bfloat16, non_blocking=True).contiguous()
+                                for nm in ("norm1", "norm2", "norm_q", "norm_k")
+                            }
+                            # wqkv: [Q, K, V] -> slice each of 3 parts along N-tiles
+                            q_sl = f.get_slice(f"{p}.wqkv.q")
+                            sf_sl = f.get_slice(f"{p}.wqkv.sf")
+                            sg = f.get_tensor(f"{p}.wqkv.sg").to(device=dev, non_blocking=True).contiguous()
+                            if len(sf_sl.get_shape()) == 3:
+                                q_loc = torch.cat(
+                                    [q_sl[part * inner + i0 : part * inner + i1] for part in range(3)], dim=0
+                                ).to(device=dev, non_blocking=True).contiguous()
+                                sf_loc = torch.cat(
+                                    [sf_sl[part * inner_mt + imt0 : part * inner_mt + imt1] for part in range(3)], dim=0
+                                ).to(device=dev, non_blocking=True).contiguous()
+                            else:
+                                q_loc, sf_loc, _ = slice_realita_nvfp4_gather(
+                                    f.get_tensor(f"{p}.wqkv.q"),
+                                    f.get_tensor(f"{p}.wqkv.sf"),
+                                    sg.cpu(),
+                                    t,
+                                    self.tp_size,
+                                    num_parts=3,
+                                )
+                                q_loc = q_loc.to(device=dev, non_blocking=True).contiguous()
+                                sf_loc = sf_loc.to(device=dev, non_blocking=True).contiguous()
+                            self.w_nvfp4[li, t, "wqkv"] = (q_loc, sf_loc, sg)
+
+                            # wup: [val, gate] -> slice each of 2 parts along N-tiles
+                            q_sl = f.get_slice(f"{p}.wup.q")
+                            sf_sl = f.get_slice(f"{p}.wup.sf")
+                            sg = f.get_tensor(f"{p}.wup.sg").to(device=dev, non_blocking=True).contiguous()
+                            if len(sf_sl.get_shape()) == 3:
+                                q_loc = torch.cat(
+                                    [q_sl[part * ffn + f0 : part * ffn + f1] for part in range(2)], dim=0
+                                ).to(device=dev, non_blocking=True).contiguous()
+                                sf_loc = torch.cat(
+                                    [sf_sl[part * ffn_mt + fmt0 : part * ffn_mt + fmt1] for part in range(2)], dim=0
+                                ).to(device=dev, non_blocking=True).contiguous()
+                            else:
+                                q_loc, sf_loc, _ = slice_realita_nvfp4_gather(
+                                    f.get_tensor(f"{p}.wup.q"),
+                                    f.get_tensor(f"{p}.wup.sf"),
+                                    sg.cpu(),
+                                    t,
+                                    self.tp_size,
+                                    num_parts=2,
+                                )
+                                q_loc = q_loc.to(device=dev, non_blocking=True).contiguous()
+                                sf_loc = sf_loc.to(device=dev, non_blocking=True).contiguous()
+                            self.w_nvfp4[li, t, "wup"] = (q_loc, sf_loc, sg)
+                    torch.cuda.synchronize(dev)
+
+            with ThreadPoolExecutor(max_workers=self.tp_size) as ex:
+                list(ex.map(_load_gather_rank, range(self.tp_size)))
+
+            # 4. Row-parallel weights (wo, wdown): stream directly onto dev0, slice K-tiles at HBM speed, then P2P clone
+            dev0 = self.devs[0]
+            with torch.cuda.device(dev0):
+                with safe_open(str(fp4_file), framework="pt", device=f"cuda:{dev0}") as f:
+                    for li in range(self.num_layers):
+                        p = f"blocks.{li}"
+                        for kind in ("wo", "wdown"):
+                            q_full = f.get_tensor(f"{p}.{kind}.q")
+                            sf_full = f.get_tensor(f"{p}.{kind}.sf")
+                            sg_full = f.get_tensor(f"{p}.{kind}.sg")
+                            self.w_nvfp4[li, 0, kind] = tuple(
+                                slice_realita_nvfp4_row(q_full, sf_full, sg_full, ts, self.tp_size)
+                                for ts in range(self.tp_size)
+                            )
+                            del q_full, sf_full, sg_full
+                torch.cuda.synchronize(dev0)
+
+            def _clone_row_to(t: int) -> None:
+                dev = self.devs[t]
+                with torch.cuda.device(dev):
+                    for li in range(self.num_layers):
+                        self.w_nvfp4[li, t, "wo"] = tuple(
+                            (q.to(dev, non_blocking=True), sf.to(dev, non_blocking=True), sg.to(dev, non_blocking=True))
+                            for (q, sf, sg) in self.w_nvfp4[li, 0, "wo"]
+                        )
+                        self.w_nvfp4[li, t, "wdown"] = tuple(
+                            (q.to(dev, non_blocking=True), sf.to(dev, non_blocking=True), sg.to(dev, non_blocking=True))
+                            for (q, sf, sg) in self.w_nvfp4[li, 0, "wdown"]
+                        )
+                    torch.cuda.synchronize(dev)
+
+            with ThreadPoolExecutor(max_workers=self.tp_size - 1) as ex:
+                list(ex.map(_clone_row_to, range(1, self.tp_size)))
+
+        self.load_s = round(time.perf_counter() - t0, 2)
+        vram_gb = [round(torch.cuda.memory_allocated(d) / (1024**3), 2) for d in self.devs]
+        print(
+            f"[RealitaNVFP4WeightStore] SINGLE-FILE FAST-LOADED {self.num_layers}L NVFP4-RHT16 "
+            f"({fp4_file.name}, tp={self.tp_size}, devs={self.devs}) in {self.load_s}s | VRAM/GPU={vram_gb} GiB",
+            flush=True,
+        )
+
     def _load_prequantized(self, manifest: dict, t0: float) -> None:
         files = manifest["files"]
         self.w_nvfp4 = {}
@@ -372,6 +747,9 @@ class RealitaNVFP4WeightStore:
         assert len(new_devs) == self.tp_size
         obj = object.__new__(RealitaNVFP4WeightStore)
         obj.tr_dir = self.tr_dir
+        obj.cfg = dict(self.cfg)
+        obj.source_format = self.source_format
+        obj.single_fp4_path = self.single_fp4_path
         obj.devs = new_devs
         obj.tp_size = self.tp_size
         obj.do_rht = self.do_rht

@@ -10,7 +10,6 @@ Architecture matched to dual-PCIe-5.0-switch 8x5090 topology (0..3 PIX | 4..7 PI
 from __future__ import annotations
 
 import ctypes
-import json
 import time
 from pathlib import Path
 from typing import Any, Literal
@@ -453,6 +452,7 @@ class RealitaSM120CP2Transformer(nn.Module):
         _check(_lib().realita_enable_p2p(8, dev_arr), "realita_enable_p2p(8)")
 
         self.store0 = RealitaNVFP4WeightStore(self.tr_dir, devs=self.sw_devs[0], do_rht=do_rht)
+        self.tr_dir = self.store0.tr_dir
         self.store1 = self.store0.clone_to_devs(self.sw_devs[1])
         self.stores = (self.store0, self.store1)
 
@@ -467,7 +467,7 @@ class RealitaSM120CP2Transformer(nn.Module):
         self.pipes = (self.pipe0, self.pipe1)
         self.pipe = self.pipe0
 
-        cfg = json.loads((self.tr_dir / "config.json").read_text())
+        cfg = self.store0.cfg
         self.norm_eps = float(cfg["norm_eps"])
         self.qk_norm_eps = float(cfg["qk_norm_eps"])
         self.final_norm_eps = float(cfg["final_norm_eps"])

@@ -3,6 +3,7 @@
 Exports BF16 SenseNova-Realita DiT & MiniMax-H3 Qwen3-VL (layers 0..49) into compact,
 fast-loading SM120 NVFP4 / Rowwise-FP8 checkpoints with zero hardcoded machine paths:
 
+  python -m rh_infinite.realita.core.quantize single   [--src ...] [--output ...] [--dev 0]
   python -m rh_infinite.realita.core.quantize dit      [--src ...] [--dst ...] [--tp 4]
   python -m rh_infinite.realita.core.quantize qwen-pp4 [--src ...] [--dst ...]
   python -m rh_infinite.realita.core.quantize qwen-tp4 [--src ...] [--dst ...]
@@ -12,6 +13,7 @@ fast-loading SM120 NVFP4 / Rowwise-FP8 checkpoints with zero hardcoded machine p
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -23,8 +25,230 @@ from safetensors import safe_open
 from safetensors.torch import save_file
 
 from .adaln_cache import RealitaAdaLNCache, realita_schedule_timesteps
-from .compat import resolve_h3_model_dir, resolve_realita_model_dir, resolve_realita_nvfp4_dir
-from .nvfp4_ops import quantize_weight_nvfp4
+from .compat import (
+    DEFAULT_REALITA_NVFP4_FILENAME,
+    resolve_h3_model_dir,
+    resolve_realita_model_dir,
+    resolve_realita_nvfp4_dir,
+    resolve_realita_nvfp4_path,
+)
+from .nvfp4_ops import (
+    REALITA_SINGLE_FP4_FORMAT,
+    is_realita_single_fp4,
+    quantize_weight_nvfp4,
+    read_realita_transformer_config,
+    resolve_realita_single_fp4_file,
+    slice_realita_nvfp4_gather,
+    slice_realita_nvfp4_row,
+)
+
+
+def _sha256_file(path: Path, chunk_bytes: int = 8 * 1024 * 1024) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        while True:
+            buf = f.read(chunk_bytes)
+            if not buf:
+                break
+            h.update(buf)
+    return h.hexdigest()
+
+
+def export_realita_single_fp4(
+    bf16_transformer_dir: str | Path | None = None,
+    output_path: str | Path | None = None,
+    *,
+    adaln_dir: str | Path | None = None,
+    do_rht: bool = True,
+    device: int = 0,
+) -> Path:
+    """Export BF16 SenseNova-Realita DiT -> Universal Single-File SM120 NVFP4-RHT16 `.safetensors` (+ `.sha256`).
+
+    Produces a single topology-agnostic ~12 GB checkpoint (`sensenova_realita_v1_nvfp4.safetensors`)
+    compatible with `tp_size in {1, 2, 4, 8}` (1 / 4 / 8-GPU) with embedded `config.json` metadata,
+    all non-block weights (`token_refiner`, `proj_in/out`, `time_embedder`, `norm_out.linear`),
+    per-layer norms, `[N//128, K//64, 512]` SWIZZLE_32_4_4 NVFP4-RHT16 linear weights, and
+    precomputed `adaln_b4` / `adaln_std` tables — zero online quantization and zero BF16 folder at inference.
+    """
+    t0 = time.perf_counter()
+    if bf16_transformer_dir is not None and str(bf16_transformer_dir).strip():
+        src_p = Path(bf16_transformer_dir).expanduser().resolve()
+        if (src_p / "transformer_realita" / "config.json").is_file() and not (src_p / "config.json").is_file():
+            src_p = src_p / "transformer_realita"
+    else:
+        src_p = (resolve_realita_model_dir() / "transformer_realita").resolve()
+
+    if output_path is not None and str(output_path).strip():
+        out_p = Path(output_path).expanduser().resolve()
+        if out_p.is_dir() or out_p.suffix != ".safetensors":
+            out_p = out_p / DEFAULT_REALITA_NVFP4_FILENAME
+    else:
+        out_p = resolve_realita_nvfp4_path()
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+
+    cfg = json.loads((src_p / "config.json").read_text(encoding="utf-8"))
+    num_layers = int(cfg["num_layers"])
+    hidden_size = int(cfg["hidden_size"])
+    num_heads = int(cfg["num_attention_heads"])
+    head_dim = int(cfg["attention_head_dim"])
+    inner = num_heads * head_dim
+    ffn_dim = int(cfg["ffn_dim"])
+
+    # Verify exact SWIZZLE_32_4_4 tile divisibility across all supported TP topologies (1, 2, 4, 8)
+    assert hidden_size % 128 == 0 and hidden_size % 64 == 0, f"hidden_size={hidden_size} invalid for NVFP4"
+    for tp_check in (1, 2, 4, 8):
+        assert inner % tp_check == 0 and (inner // tp_check) % 128 == 0 and (inner // tp_check) % 64 == 0, (
+            f"inner={inner} not tile-divisible for tp={tp_check}"
+        )
+        assert ffn_dim % tp_check == 0 and (ffn_dim // tp_check) % 128 == 0 and (ffn_dim // tp_check) % 64 == 0, (
+            f"ffn_dim={ffn_dim} not tile-divisible for tp={tp_check}"
+        )
+
+    # 1. Load or compute precomputed AdaLN tables (both b4_4fwd and standard 5fwd)
+    adaln_root = Path(adaln_dir).expanduser().resolve() if (adaln_dir is not None and str(adaln_dir).strip()) else None
+    p_b4: dict | None = None
+    p_std: dict | None = None
+    if adaln_root is not None:
+        if (adaln_root / "adaln_cache_b4.pt").is_file():
+            p_b4 = torch.load(adaln_root / "adaln_cache_b4.pt", map_location="cpu", weights_only=True)
+        if (adaln_root / "adaln_cache.pt").is_file():
+            p_std = torch.load(adaln_root / "adaln_cache.pt", map_location="cpu", weights_only=True)
+
+    if p_b4 is None:
+        c_b4 = RealitaAdaLNCache.build_or_load(
+            src_p,
+            timesteps=realita_schedule_timesteps(include_b4=True),
+            force_rebuild=True,
+        )
+        p_b4 = {"timesteps": c_b4.timesteps, "blocks": c_b4._blocks_cpu, "norm_out": c_b4._norm_out_cpu}
+    if p_std is None:
+        c_std = RealitaAdaLNCache.build_or_load(
+            src_p,
+            timesteps=realita_schedule_timesteps(include_b4=False),
+            force_rebuild=True,
+        )
+        p_std = {"timesteps": c_std.timesteps, "blocks": c_std._blocks_cpu, "norm_out": c_std._norm_out_cpu}
+
+    tensors: dict[str, torch.Tensor] = {}
+    tensors["adaln_b4.timesteps"] = torch.tensor(p_b4["timesteps"], dtype=torch.float32).contiguous()
+    tensors["adaln_b4.blocks"] = p_b4["blocks"].to(torch.bfloat16).contiguous()
+    tensors["adaln_b4.norm_out"] = p_b4["norm_out"].to(torch.bfloat16).contiguous()
+    tensors["adaln_std.timesteps"] = torch.tensor(p_std["timesteps"], dtype=torch.float32).contiguous()
+    tensors["adaln_std.blocks"] = p_std["blocks"].to(torch.bfloat16).contiguous()
+    tensors["adaln_std.norm_out"] = p_std["norm_out"].to(torch.bfloat16).contiguous()
+
+    adaln_meta = {
+        "b4": {
+            "timesteps": [float(x) for x in p_b4["timesteps"]],
+            "timesteps_key": "adaln_b4.timesteps",
+            "blocks_key": "adaln_b4.blocks",
+            "norm_out_key": "adaln_b4.norm_out",
+        },
+        "std": {
+            "timesteps": [float(x) for x in p_std["timesteps"]],
+            "timesteps_key": "adaln_std.timesteps",
+            "blocks_key": "adaln_std.blocks",
+            "norm_out_key": "adaln_std.norm_out",
+        },
+    }
+
+    # 2. Load ALL non-block tensors (including time_embedder.* and norm_out.linear.*)
+    idx = json.loads((src_p / "diffusion_pytorch_model.safetensors.index.json").read_text(encoding="utf-8"))["weight_map"]
+    shard_handles: dict[str, object] = {}
+
+    def get_t(key: str) -> torch.Tensor:
+        sh = idx[key]
+        if sh not in shard_handles:
+            shard_handles[sh] = safe_open(str(src_p / sh), framework="pt", device="cpu")
+        return shard_handles[sh].get_tensor(key)
+
+    non_block_count = 0
+    for k in sorted(idx.keys()):
+        if not k.startswith("transformer_blocks."):
+            tensors[f"non_block.{k}"] = get_t(k).clone().contiguous()
+            non_block_count += 1
+
+    print(
+        f"[Export-Realita-Single-FP4] Exporting {num_layers}L BF16 -> single-file NVFP4-RHT16 "
+        f"(do_rht={do_rht}, non_block={non_block_count}) on cuda:{device} -> {out_p}...",
+        flush=True,
+    )
+
+    # 3. Quantize all 50 transformer blocks in full topology-agnostic NVFP4-RHT16 [N//128, K//64, 512] layout
+    def _store_quant(prefix: str, w_bf16: torch.Tensor) -> None:
+        N, K = int(w_bf16.shape[0]), int(w_bf16.shape[1])
+        q, sf, sg = quantize_weight_nvfp4(w_bf16, int(device), do_rht=do_rht)
+        tensors[f"{prefix}.q"] = q.cpu().contiguous()
+        tensors[f"{prefix}.sf"] = sf.view(N // 128, K // 64, 512).cpu().contiguous()
+        tensors[f"{prefix}.sg"] = sg.cpu().contiguous()
+        del q, sf, sg
+
+    for li in range(num_layers):
+        p = f"transformer_blocks.{li}"
+        bp = f"blocks.{li}"
+        tensors[f"{bp}.norm1"] = get_t(f"{p}.norm1.weight").to(torch.bfloat16).contiguous()
+        tensors[f"{bp}.norm2"] = get_t(f"{p}.norm2.weight").to(torch.bfloat16).contiguous()
+        tensors[f"{bp}.norm_q"] = get_t(f"{p}.attn.norm_q.weight").to(torch.bfloat16).contiguous()
+        tensors[f"{bp}.norm_k"] = get_t(f"{p}.attn.norm_k.weight").to(torch.bfloat16).contiguous()
+
+        wq = get_t(f"{p}.attn.to_q.weight")
+        wk = get_t(f"{p}.attn.to_k.weight")
+        wv = get_t(f"{p}.attn.to_v.weight")
+        wqkv = torch.cat([wq, wk, wv], dim=0).contiguous()
+        _store_quant(f"{bp}.wqkv", wqkv)
+        del wq, wk, wv, wqkv
+
+        wo = get_t(f"{p}.attn.to_out.0.weight").contiguous()
+        _store_quant(f"{bp}.wo", wo)
+        del wo
+
+        wup_full = get_t(f"{p}.ff.net.0.proj.weight")
+        w_val, w_gate = wup_full.chunk(2, dim=0)
+        wup = torch.cat([w_val, w_gate], dim=0).contiguous()
+        _store_quant(f"{bp}.wup", wup)
+        del wup_full, w_val, w_gate, wup
+
+        wdown = get_t(f"{p}.ff.net.2.weight").contiguous()
+        _store_quant(f"{bp}.wdown", wdown)
+        del wdown
+
+        if (li + 1) % 5 == 0 or li == num_layers - 1:
+            with torch.cuda.device(int(device)):
+                torch.cuda.empty_cache()
+            if (li + 1) % 10 == 0 or li == num_layers - 1:
+                print(f"  quantized {li + 1}/{num_layers} layers ({time.perf_counter() - t0:.1f}s)", flush=True)
+
+    shard_handles.clear()
+
+    metadata = {
+        "format": REALITA_SINGLE_FP4_FORMAT,
+        "do_rht": "true" if do_rht else "false",
+        "num_layers": str(num_layers),
+        "transformer_config_json": json.dumps(cfg, separators=(",", ":")),
+        "adaln_meta_json": json.dumps(adaln_meta, separators=(",", ":")),
+    }
+    tmp_p = out_p.with_suffix(".safetensors.tmp")
+    save_file(tensors, str(tmp_p), metadata=metadata)
+    os.replace(tmp_p, out_p)
+    try:
+        os.chmod(out_p, 0o644)
+    except OSError:
+        pass
+
+    sha_hex = _sha256_file(out_p)
+    sha_p = Path(f"{out_p}.sha256")
+    sha_p.write_text(f"{sha_hex}  {out_p.name}\n", encoding="utf-8")
+
+    with torch.cuda.device(int(device)):
+        torch.cuda.empty_cache()
+
+    sz_bytes = out_p.stat().st_size
+    print(
+        f"[Export-Realita-Single-FP4 DONE] {out_p} | {sz_bytes / (1024**3):.2f} GiB ({sz_bytes:,} B) | "
+        f"sha256={sha_hex} | {len(tensors)} tensors in {time.perf_counter() - t0:.1f}s",
+        flush=True,
+    )
+    return out_p
 
 
 def quant_fp8_rowwise_gpu(w_bf16: torch.Tensor, dev: int) -> tuple[torch.Tensor, torch.Tensor]:
@@ -525,7 +749,32 @@ def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description="SenseNova-Realita SM120 NVFP4 / FP8 Weight Quantization CLI")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    p_dit = sub.add_parser("dit", help="Quantize SenseNova-Realita BF16 DiT -> SM120 NVFP4-RHT16")
+    p_single = sub.add_parser(
+        "single",
+        help="Export universal single-file SM120 NVFP4-RHT16 checkpoint (sensenova_realita_v1_nvfp4.safetensors)",
+    )
+    p_single.add_argument(
+        "--src",
+        type=Path,
+        default=None,
+        help="BF16 transformer_realita directory (defaults to REALITA_MODEL_DIR/transformer_realita)",
+    )
+    p_single.add_argument(
+        "--output",
+        type=Path,
+        default=None,
+        help="Output single .safetensors file path (defaults to REALITA_NVFP4_PATH)",
+    )
+    p_single.add_argument(
+        "--adaln-dir",
+        type=Path,
+        default=None,
+        help="Optional directory with precomputed adaln_cache_b4.pt / adaln_cache.pt",
+    )
+    p_single.add_argument("--dev", type=int, default=0)
+    p_single.add_argument("--no-rht", action="store_true")
+
+    p_dit = sub.add_parser("dit", help="Quantize SenseNova-Realita BF16 DiT -> Legacy TP-sharded SM120 NVFP4-RHT16")
     p_dit.add_argument("--src", type=Path, default=None, help="BF16 transformer_realita directory (defaults to REALITA_MODEL_DIR/transformer_realita)")
     p_dit.add_argument("--dst", type=Path, default=None, help="Output NVFP4 directory (defaults to REALITA_NVFP4_DIR)")
     p_dit.add_argument("--tp", type=int, default=4, choices=(1, 2, 4, 8))
@@ -558,7 +807,15 @@ def main(argv: list[str] | None = None) -> None:
     p_all.add_argument("--dev", type=int, default=0)
 
     args = ap.parse_args(argv)
-    if args.cmd == "dit":
+    if args.cmd == "single":
+        export_realita_single_fp4(
+            args.src,
+            args.output,
+            adaln_dir=args.adaln_dir,
+            do_rht=not args.no_rht,
+            device=int(args.dev),
+        )
+    elif args.cmd == "dit":
         quantize_realita_dit_nvfp4(args.src, args.dst, tp=args.tp, dev=args.dev, do_rht=not args.no_rht)
     elif args.cmd == "qwen-pp4":
         quantize_qwen3vl_nvfp4_pp4(
@@ -571,6 +828,24 @@ def main(argv: list[str] | None = None) -> None:
     elif args.cmd == "all":
         dst = quantize_realita_dit_nvfp4(tp=args.tp, dev=args.dev)
         quantize_qwen3vl_nvfp4_pp4(dst=dst / "qwen3vl_50l_nvfp4_pp4", dev=args.dev)
+
+
+__all__ = [
+    "DEFAULT_REALITA_NVFP4_FILENAME",
+    "REALITA_SINGLE_FP4_FORMAT",
+    "export_realita_single_fp4",
+    "is_realita_single_fp4",
+    "main",
+    "quant_fp8_rowwise_gpu",
+    "quantize_qwen3vl_fp8",
+    "quantize_qwen3vl_nvfp4_pp4",
+    "quantize_qwen3vl_nvfp4_tp4",
+    "quantize_realita_dit_nvfp4",
+    "read_realita_transformer_config",
+    "resolve_realita_single_fp4_file",
+    "slice_realita_nvfp4_gather",
+    "slice_realita_nvfp4_row",
+]
 
 
 if __name__ == "__main__":

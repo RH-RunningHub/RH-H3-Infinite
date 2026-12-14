@@ -32,7 +32,7 @@ from rh_infinite.realita.core.compat import (
     install_torchaudio_shim,
     require_sensenova_realita,
     resolve_h3_model_dir,
-    resolve_realita_nvfp4_dir,
+    resolve_realita_transformer_dir,
 )
 
 if TYPE_CHECKING:
@@ -115,7 +115,7 @@ class RealitaLiveConfig:
     def resolved_quant_dir(self) -> Path:
         if self.quant_dir is not None and str(self.quant_dir).strip():
             return Path(self.quant_dir).expanduser().resolve()
-        return resolve_realita_nvfp4_dir()
+        return resolve_realita_transformer_dir()
 
     def resolved_h3_root(self) -> Path:
         if self.h3_root is not None and str(self.h3_root).strip():
@@ -318,10 +318,7 @@ class RealitaLiveDriver:
         from rh_infinite.common.egress import EgressManager
         from rh_infinite.realita.core.adaln_cache import B4_AUDIO_SIGMAS, B4_VIDEO_SIGMAS
         from rh_infinite.realita.core.live_plan import REF_VIDEO_KEY, LiveStreamingPlan
-        from rh_infinite.realita.core.qwen_encoder import (
-            Qwen3VLFP8Encoder4GPU,
-            Qwen3VLNVFP4PP4Encoder4GPU,
-        )
+        from rh_infinite.realita.core.qwen_encoder import create_realita_qwen_encoder
         from rh_infinite.realita.core.unified_engine import UnifiedRealitaSM120Engine
         from rh_infinite.realita.core.vae_parallel import LiveAVDecoder, RealitaParallelVAE
 
@@ -421,14 +418,12 @@ class RealitaLiveDriver:
             step_mode=rcfg.step_mode,
         )
         qwen_devs = devs[:4]
-        if rcfg.qwen_precision == "nvfp4":
-            qwen = Qwen3VLNVFP4PP4Encoder4GPU(
-                quant_dir / "qwen3vl_50l_nvfp4_pp4", h3_root=h3_root, devs=qwen_devs
-            )
-        else:
-            qwen = Qwen3VLFP8Encoder4GPU(
-                quant_dir / "qwen3vl_50l_fp8", h3_root=h3_root, devs=qwen_devs
-            )
+        qwen = create_realita_qwen_encoder(
+            devs=qwen_devs,
+            h3_root=h3_root,
+            quant_root=quant_dir,
+            precision=rcfg.qwen_precision,
+        )
         vae = RealitaParallelVAE(
             h3_root=h3_root,
             devs=devs,
@@ -1243,6 +1238,10 @@ def launch_realita_live_with_web(
         "--seed",
         str(config.seed),
     ]
+    if config.quant_dir is not None and str(config.quant_dir).strip():
+        drv_cmd += ["--quant-dir", str(config.quant_dir)]
+    if config.h3_root is not None and str(config.h3_root).strip():
+        drv_cmd += ["--h3-root", str(config.h3_root)]
     if config.width > 0:
         drv_cmd += ["--width", str(config.width)]
     if config.height > 0:
@@ -1321,7 +1320,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="SenseNova-Realita SM120 4/8-GPU Real-Time Live Driver")
     ap.add_argument("--gpus", type=int, default=4, choices=(4, 8), help="4 (TP4xCP1) or 8 (TP4xCP2 Switch-matched)")
     ap.add_argument("--devs", type=str, default="", help="Optional explicit GPU indices, e.g. '0,1,2,3' or '0,1,2,3,4,5,6,7'")
-    ap.add_argument("--quant-dir", type=Path, default=None, help="Override REALITA_NVFP4_DIR")
+    ap.add_argument(
+        "--quant-dir",
+        type=Path,
+        default=None,
+        help="Override REALITA_NVFP4_PATH (single .safetensors) or legacy REALITA_NVFP4_DIR",
+    )
     ap.add_argument("--h3-root", type=Path, default=None, help="Override H3_MODEL_DIR")
     ap.add_argument("--host", type=str, default="chloe_neon_en_female")
     ap.add_argument("--profile", type=str, default="640p_9x16_rt")

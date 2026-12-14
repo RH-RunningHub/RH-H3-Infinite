@@ -46,8 +46,68 @@ def resolve_realita_model_dir() -> Path:
     return (_resolve_repo_root() / "models" / "SenseNova-Realita").resolve()
 
 
+DEFAULT_REALITA_NVFP4_FILENAME: str = "sensenova_realita_v1_nvfp4.safetensors"
+
+
+def resolve_realita_nvfp4_path(explicit: str | Path | None = None) -> Path:
+    """Resolve universal single-file SenseNova-Realita NVFP4-RHT16 checkpoint (`REALITA_NVFP4_PATH`, top priority)."""
+    try:
+        from rh_infinite.common.kernel_loader import resolve_realita_nvfp4_path as _common_fp4
+
+        return _common_fp4(explicit)
+    except Exception:
+        pass
+    if explicit is not None and str(explicit).strip():
+        p = Path(explicit).expanduser().resolve()
+        if p.is_dir() and (p / DEFAULT_REALITA_NVFP4_FILENAME).is_file():
+            return (p / DEFAULT_REALITA_NVFP4_FILENAME).resolve()
+        return p
+    raw = os.environ.get("REALITA_NVFP4_PATH", "").strip()
+    if raw:
+        p = Path(raw).expanduser()
+        p = p.resolve() if p.is_absolute() else (_resolve_repo_root() / p).resolve()
+        if p.is_dir() and (p / DEFAULT_REALITA_NVFP4_FILENAME).is_file():
+            return (p / DEFAULT_REALITA_NVFP4_FILENAME).resolve()
+        return p
+    default_file = (_resolve_repo_root() / "models" / DEFAULT_REALITA_NVFP4_FILENAME).resolve()
+    if default_file.is_file():
+        return default_file
+    legacy_dir = resolve_realita_nvfp4_dir()
+    if (legacy_dir / DEFAULT_REALITA_NVFP4_FILENAME).is_file():
+        return (legacy_dir / DEFAULT_REALITA_NVFP4_FILENAME).resolve()
+    return default_file
+
+
+def resolve_realita_qwen_nvfp4_dir(explicit: str | Path | None = None) -> Path | None:
+    """Resolve optional pre-quantized Realita Qwen3-VL NVFP4/FP8 directory (`REALITA_QWEN_NVFP4_DIR`)."""
+    try:
+        from rh_infinite.common.kernel_loader import resolve_realita_qwen_nvfp4_dir as _common_qwen
+
+        res = _common_qwen(explicit)
+        if res is not None:
+            return res
+    except Exception:
+        pass
+    if explicit is not None and str(explicit).strip():
+        p = Path(explicit).expanduser()
+        return p.resolve() if p.is_absolute() else (_resolve_repo_root() / p).resolve()
+    raw = os.environ.get("REALITA_QWEN_NVFP4_DIR", "").strip()
+    if raw:
+        p = Path(raw).expanduser()
+        return p.resolve() if p.is_absolute() else (_resolve_repo_root() / p).resolve()
+    legacy_raw = os.environ.get("REALITA_NVFP4_DIR", "").strip()
+    if legacy_raw:
+        lp = Path(legacy_raw).expanduser()
+        lp = lp.resolve() if lp.is_absolute() else (_resolve_repo_root() / lp).resolve()
+        for sub in ("qwen3vl_50l_nvfp4_pp4", "qwen3vl_50l_nvfp4_tp4", "qwen3vl_50l_fp8"):
+            cand = lp / sub
+            if cand.is_dir():
+                return cand
+    return None
+
+
 def resolve_realita_nvfp4_dir() -> Path:
-    """Resolve pre-quantized SM120 NVFP4-RHT16 checkpoint directory via `REALITA_NVFP4_DIR`."""
+    """Resolve legacy pre-quantized SM120 NVFP4-RHT16 checkpoint directory via `REALITA_NVFP4_DIR`."""
     try:
         from rh_infinite.common.kernel_loader import resolve_realita_nvfp4_dir as _common_nvfp4
 
@@ -96,15 +156,25 @@ def resolve_realita_cache_dir() -> Path:
 
 
 def resolve_realita_transformer_dir(prefer_nvfp4: bool = True) -> Path:
-    """Resolve the active Realita transformer directory (prefers pre-quantized NVFP4 if present)."""
+    """Resolve active Realita transformer source (prefers single-file `REALITA_NVFP4_PATH`, then legacy dir, then BF16)."""
     if prefer_nvfp4:
+        fp4_file = resolve_realita_nvfp4_path()
+        if fp4_file.is_file():
+            return fp4_file
         nvfp4_dir = resolve_realita_nvfp4_dir()
+        single_in_dir = nvfp4_dir / DEFAULT_REALITA_NVFP4_FILENAME
+        if single_in_dir.is_file():
+            return single_in_dir
         if (nvfp4_dir / "nvfp4_manifest.json").is_file() or (nvfp4_dir / "config.json").is_file():
             return nvfp4_dir
     model_dir = resolve_realita_model_dir()
     tr_sub = model_dir / "transformer_realita"
     if tr_sub.is_dir():
         return tr_sub
+    if (model_dir / "config.json").is_file():
+        return model_dir
+    if prefer_nvfp4 and os.environ.get("REALITA_NVFP4_PATH", "").strip():
+        return resolve_realita_nvfp4_path()
     return model_dir
 
 

@@ -123,6 +123,12 @@ def test_cli_parser_subcommands_and_flags() -> None:
     ns_dl = parser.parse_args(["download", "--target", "h3", "--source", "modelscope", "--dry-run"])
     assert ns_dl.command == "download" and ns_dl.source == "modelscope" and ns_dl.dry_run is True
 
+    ns_dl_fp4 = parser.parse_args(["download", "--target", "h3-fp4", "--source", "hf", "--dry-run"])
+    assert ns_dl_fp4.command == "download" and ns_dl_fp4.target == "h3-fp4"
+
+    ns_q = parser.parse_args(["quantize", "--engine", "h3", "--output", "out.safetensors", "--device", "0"])
+    assert ns_q.command == "quantize" and ns_q.engine == "h3" and ns_q.output == "out.safetensors"
+
 
 def test_doctor_and_download_dry_run_on_cpu(capsys: pytest.CaptureFixture[str]) -> None:
     report = collect_doctor_report()
@@ -131,7 +137,9 @@ def test_doctor_and_download_dry_run_on_cpu(capsys: pytest.CaptureFixture[str]) 
     assert report["dependencies"]["deco_attention_present"] is True
     assert "chloe_neon_en_female" in report["hosts"]["bundled_ready"]
     assert "xiaoman_beach_9x16" in report["hosts"]["bundled_ready"]
-    assert set(DOWNLOAD_CATALOG.keys()) == {"h3", "realita", "upscaler", "assets"}
+    assert set(DOWNLOAD_CATALOG.keys()) == {"h3-fp4", "realita-fp4", "h3", "realita", "upscaler", "assets"}
+    assert "H3_NVFP4_PATH" in report["models"] and "REALITA_NVFP4_PATH" in report["models"]
+    assert "readiness" in report
 
     rc = main(["doctor", "--json"])
     assert rc == 0
@@ -142,3 +150,5 @@ def test_doctor_and_download_dry_run_on_cpu(capsys: pytest.CaptureFixture[str]) 
     assert rc_dl == 0
     out_dl = capsys.readouterr().out
     assert "MiniMaxAI/MiniMax-H3" in out_dl and "SenseTime/SenseNova-Realita-V1.0" in out_dl
+    assert "rh_h3_infinite_exp4c_g080_nvfp4.safetensors" in out_dl
+    assert "sensenova_realita_v1_nvfp4.safetensors" in out_dl

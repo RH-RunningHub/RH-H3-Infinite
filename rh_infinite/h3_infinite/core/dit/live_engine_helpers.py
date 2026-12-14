@@ -57,6 +57,29 @@ VIDEO_SIGMAS: list[float] = shifted_sigmas(VIDEO_SHIFT)
 AUDIO_SIGMAS: list[float] = shifted_sigmas(AUDIO_SHIFT)
 
 
+def standard_h3_extra_sigmas() -> list[float]:
+    """Canonical extra sigma set covering Live H2 seam ramps + 4/6/8-step Cinema schedules."""
+    from ..omni_ref import KNOTS_6STEP, KNOTS_8STEP, SEAM_GRAD_BASE, SEAM_H2_ACTUAL, SEAM_H2_DECLARED
+
+    return sorted(
+        set(
+            [
+                f32(HSIG),
+                f32(LABEL_SIG),
+                f32(ACTUAL_SIG),
+                *(f32(x) for x in GRAD_BASE),
+                *(f32(x) for x in SEAM_GRAD_BASE),
+                *(f32(x) for x in SEAM_H2_ACTUAL),
+                *(f32(x) for x in SEAM_H2_DECLARED),
+                *shifted_sigmas(VIDEO_SHIFT, KNOTS_6STEP)[:-1],
+                *shifted_sigmas(AUDIO_SHIFT, KNOTS_6STEP)[:-1],
+                *shifted_sigmas(VIDEO_SHIFT, KNOTS_8STEP)[:-1],
+                *shifted_sigmas(AUDIO_SHIFT, KNOTS_8STEP)[:-1],
+            ]
+        )
+    )
+
+
 def sync_all_gpus(n_gpus: int | None = None) -> None:
     if not torch.cuda.is_available():
         return

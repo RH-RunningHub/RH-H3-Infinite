@@ -70,6 +70,7 @@
 ## News & Hardware-to-Engine Selection Matrix
 
 ### News
+- **[2026-12]** Added **Universal Single-File Blackwell SM120 NVFP4-RHT16 Checkpoints** (`rh_h3_infinite_exp4c_g080_nvfp4.safetensors`, `11.67 GiB` &amp; `sensenova_realita_v1_nvfp4.safetensors`, `11.91 GiB`): one topology-agnostic `.safetensors` file per engine runs across **`1 / 4 / 8` GPUs** via exact `[N//128, K//64, 512]` tile slicing with **zero online quantization** and **zero INT8c / LoRA / 135 GB BF16 required at inference** — cutting H3 1-GPU cold load **`6.3–6.7×`** (`17–18.1 s → 2.71 s`), H3 4-GPU boot by **`26.3 s`** (`73.0 s → 46.7 s`), and H3 8-GPU server boot by **`~40 s`** (`89.9 s → 49.7 s`), alongside the new `rh-infinite quantize` CLI.
 - **[2026-12]** Released **RH-H3-Infinite v1.0.0** (Apache-2.0): unified `rh_infinite` package + **22 open-source Blackwell SM120 kernels** (`NVFP4-RHT16`, CP2 Sparse Ring DeCo-FP8, TP4/TP8 Qwen3-VL, Switch-Aware 8-GPU Parallel VAE, OpenMP Deflicker), **RH-H3 Infinite** (`8/4/1-GPU` Live + 1-GPU `2+2/3+3/4+4` Seam-Zero + True 1080p + MasterDirector v4.1), **SenseNova-Realita SM120** (`4-GPU 25–26 fps` &amp; `8-GPU 33–35 fps` Live + 1-GPU `5s–60s`), Unified Persistent Model Server (`/dev/shm` IPC), and Bilingual Demo Web Studio.
 
 ### Dual-Engine Hardware Selection Matrix (`RTX 5090 32 GiB`, Dual PCIe Gen5 Switch — No NVLink)
@@ -94,7 +95,7 @@ RH-H3-Infinite is organized into **5 clean, strictly acyclic pillars** (`kernels
 flowchart TB
     subgraph P5["5. Unified CLI & Bilingual Demo Web Studio (rh_infinite/cli.py + demo_web/)"]
         WEB["Bilingual Demo Web Studio (ZH / EN)\nLive Studio | Cinema & Single-GPU Output\nEngine Switch: RH-H3 Infinite <-> SenseNova-Realita"]
-        CLI["Unified CLI (rh-infinite)\nserve | live | cinema | generate | web | build-kernels | doctor | download"]
+        CLI["Unified CLI (rh-infinite)\nserve | live | cinema | generate | web | quantize | build-kernels | doctor | download"]
         EGRESS["Fault-Isolated Multi-Sink Egress (common/egress/)\nNVENC H.264 + 48 kHz AAC -> MSE / OBS / RTMP / RTMPS / SRT / HLS / MP4"]
     end
 
@@ -139,34 +140,41 @@ Deep dive: [docs/architecture.md](./docs/architecture.md) · [kernels/README.md]
 
 Base model weights are **not** bundled in this repository and remain under their respective upstream model licenses (see [License & Third-Party Notices](#license--third-party-notices)). Every path below maps **1:1** to [`.env.example`](./.env.example).
 
-> **Disk Space Estimate**: Reserve **`~110 GB`** free disk space for the **RH-H3 Infinite** stack alone, or **`~180 GB`** for both **RH-H3 Infinite + SenseNova-Realita SM120** (including quantized NVFP4 weights).
+> **Universal Single-File NVFP4 Advantage (Disk Space ~85 GB Total for Both Engines!)**: Simply download the **two universal single-file NVFP4 checkpoints** (`11.67 GiB` + `11.91 GiB`) plus the shared **MiniMax-H3** VAE/Qwen3-VL backbone and **LBH-2D** upscaler. Each single `.safetensors` file natively powers **`1 / 4 / 8` GPUs** with zero online quantization — **no 20 GB INT8c, no 1.4 GB LoRA, no legacy 6-file TP4 shards, and no 135 GB Realita BF16 download required at inference!**
 
-| Component | Role / Precision | `.env.example` Var &amp; Default Path | Hugging Face | ModelScope |
+| Component | Role / Precision &amp; Exact Size | `.env.example` Var &amp; Default Path | Hugging Face | ModelScope |
 | :--- | :--- | :--- | :--- | :--- |
-| **MiniMax-H3 Base** | `vae/`, `audio_vae/`, `text_encoder/` (Qwen3-VL-32B), `transformer/config.json`, `tokenizer/`, `processor/` | `H3_MODEL_DIR`<br/>`./models/MiniMax-H3` | [MiniMaxAI/MiniMax-H3](https://huggingface.co/MiniMaxAI/MiniMax-H3) | [MiniMaxAI/MiniMax-H3](https://modelscope.cn/models/MiniMaxAI/MiniMax-H3) |
-| **H3 INT8c Hybrid UNet** | Curve-pruned hybrid base DiT (`minimax_h3_hybrid_fl2va_ref2va_b25-49-int8_r.safetensors`) | `H3_INT8C_DIR`<br/>`./models/MiniMax-H3-INT8c` | [RunningHubAI/rh-minimax-h3-hybrid-fl2va-ref2va-b25-49-int8-r-unet](https://huggingface.co/RunningHubAI/rh-minimax-h3-hybrid-fl2va-ref2va-b25-49-int8-r-unet) | [RunningHubAI/rh-minimax-h3-hybrid-unet](https://modelscope.cn/models/RunningHubAI/rh-minimax-h3-hybrid-unet) |
-| **RH-H3 `exp4c_g080` Adapter** | 4-NFE self-forcing release LoRA (`adapter.safetensors` + `manifest.json`) | `H3_LORA_PATH`<br/>`./checkpoints/release_v1` | [RunningHubAI/rh-h3-infinite-exp4c-g080](https://huggingface.co/RunningHubAI/rh-h3-infinite-exp4c-g080) | [RunningHubAI/rh-h3-infinite-exp4c-g080](https://modelscope.cn/models/RunningHubAI/rh-h3-infinite-exp4c-g080) |
-| **LBH-2D Upscaler** | Pure-PyTorch 2D spatial latent upscaler for Seam-Zero `2+2`/`3+3`/`4+4` &amp; 1080p | `H3_UPSCALER_PATH`<br/>`./models/lbh_upscaler_2d.safetensors` | [RunningHubAI/rh-h3-lbh-2d-upscaler](https://huggingface.co/RunningHubAI/rh-h3-lbh-2d-upscaler) | [RunningHubAI/rh-h3-lbh-2d-upscaler](https://modelscope.cn/models/RunningHubAI/rh-h3-lbh-2d-upscaler) |
-| **SenseNova-Realita V1.0** | Upstream causal chunked-streaming audio-video foundation model (Apache-2.0 code) | `REALITA_MODEL_DIR`<br/>`./models/SenseNova-Realita` | [SenseTime/SenseNova-Realita-V1.0](https://huggingface.co/SenseTime/SenseNova-Realita-V1.0) | [SenseTime/SenseNova-Realita-V1.0](https://modelscope.cn/models/SenseTime/SenseNova-Realita-V1.0) |
-| **Realita SM120 NVFP4** | Pre-quantized 50-layer NVFP4-RHT16 weights (generated once locally from V1.0) | `REALITA_NVFP4_DIR`<br/>`./models/SenseNova-Realita-NVFP4` | Generated locally via `python -m rh_infinite.realita.core.quantize` | Generated locally via `python -m rh_infinite.realita.core.quantize` |
+| **★ RH-H3 Infinite Single-File NVFP4** | **Universal `1/4/8`-GPU NVFP4-RHT16** (`exp4c_g080` LoRA merged, `932` tensors, **`11.67 GiB`** / `12.53 GB`, SHA-256 `26f50280…`) | `H3_NVFP4_PATH`<br/>`./models/rh_h3_infinite_exp4c_g080_nvfp4.safetensors` | [RunningHubAI/RH-H3-Infinite-Weights](https://huggingface.co/RunningHubAI/RH-H3-Infinite-Weights) | [RunningHubAI/RH-H3-Infinite-Weights](https://modelscope.cn/models/RunningHubAI/RH-H3-Infinite-Weights) |
+| **★ SenseNova-Realita Single-File NVFP4** | **Universal `1/4/8`-GPU NVFP4-RHT16** (embedded `config.json` + `adaln_b4`/`std`, `844` tensors, **`11.91 GiB`** / `12.79 GB`, SHA-256 `fd7891f5…`) | `REALITA_NVFP4_PATH`<br/>`./models/sensenova_realita_v1_nvfp4.safetensors` | [RunningHubAI/RH-H3-Infinite-Weights](https://huggingface.co/RunningHubAI/RH-H3-Infinite-Weights) | [RunningHubAI/RH-H3-Infinite-Weights](https://modelscope.cn/models/RunningHubAI/RH-H3-Infinite-Weights) |
+| **MiniMax-H3 Shared Backbone** | Shared `vae/`, `audio_vae/`, `text_encoder/` (Qwen3-VL-32B), `tokenizer/`, `processor/` (used by both engines) | `H3_MODEL_DIR`<br/>`./models/MiniMax-H3` | [MiniMaxAI/MiniMax-H3](https://huggingface.co/MiniMaxAI/MiniMax-H3) | [MiniMaxAI/MiniMax-H3](https://modelscope.cn/models/MiniMaxAI/MiniMax-H3) |
+| **LBH-2D Upscaler** | Pure-PyTorch 2D spatial latent upscaler for Seam-Zero `2+2`/`3+3`/`4+4` &amp; direct 1080p | `H3_UPSCALER_PATH`<br/>`./models/lbh_upscaler_2d.safetensors` | [RunningHubAI/rh-h3-lbh-2d-upscaler](https://huggingface.co/RunningHubAI/rh-h3-lbh-2d-upscaler) | [RunningHubAI/rh-h3-lbh-2d-upscaler](https://modelscope.cn/models/RunningHubAI/rh-h3-lbh-2d-upscaler) |
+| **Realita Qwen3-VL PP4 NVFP4** *(optional)* | Pre-quantized 4-GPU Qwen3-VL shards for ultra-low-latency Realita Live (leave unset to fall back to `H3_MODEL_DIR/text_encoder`) | `REALITA_QWEN_NVFP4_DIR`<br/>*(optional)* | Generated via `python -m rh_infinite.realita.core.quantize qwen-pp4` | Generated via `python -m rh_infinite.realita.core.quantize qwen-pp4` |
 | **Starter &amp; 7-Host Assets** | Chloe EN + Xiaoman ZH starter assets bundled in [`examples/assets/`](./examples/assets/) (`< 1 MB`); full 7-host studio pack optional | `examples/assets/` *(bundled)* | [RunningHubAI/rh-h3-infinite-assets](https://huggingface.co/datasets/RunningHubAI/RH-H3-Infinite-Assets) | [RunningHubAI/rh-h3-infinite-assets](https://modelscope.cn/datasets/RunningHubAI/RH-H3-Infinite-Assets) |
+| *Legacy / Export-Only Sources* *(optional)* | `H3_INT8C_DIR`, `H3_LORA_PATH`, `REALITA_MODEL_DIR` (`SenseTime/SenseNova-Realita-V1.0`), `REALITA_NVFP4_DIR` — **NOT needed at inference**; only needed to re-export via `rh-infinite quantize` | Leave blank in `.env` | [MiniMax-H3-INT8c](https://huggingface.co/RunningHubAI/rh-minimax-h3-hybrid-fl2va-ref2va-b25-49-int8-r-unet) · [exp4c_g080](https://huggingface.co/RunningHubAI/rh-h3-infinite-exp4c-g080) · [Realita V1.0](https://huggingface.co/SenseTime/SenseNova-Realita-V1.0) | [MiniMax-H3-INT8c](https://modelscope.cn/models/RunningHubAI/rh-minimax-h3-hybrid-unet) · [exp4c_g080](https://modelscope.cn/models/RunningHubAI/rh-h3-infinite-exp4c-g080) · [Realita V1.0](https://modelscope.cn/models/SenseTime/SenseNova-Realita-V1.0) |
 
 <details>
-<summary><b>Download Commands (Hugging Face / ModelScope) &amp; Realita SM120 NVFP4 Quantization</b></summary>
+<summary><b>Download Commands (Hugging Face / ModelScope) &amp; Self-Export via <code>rh-infinite quantize</code></b></summary>
 
 ```bash
-# Built-in download helper (supports --source hf | modelscope)
+# Recommended: Download ONLY the universal single-file NVFP4 checkpoints + shared MiniMax-H3 VAE/Qwen + LBH-2D
+rh-infinite download --target h3-fp4 --source hf
+rh-infinite download --target realita-fp4 --source hf
 rh-infinite download --target h3 --source hf
 rh-infinite download --target upscaler --source hf
-rh-infinite download --target realita --source hf
 
 # Optional: full 7-host studio portrait & voice pack (Chloe EN & Xiaoman ZH are already bundled!)
 rh-infinite download --target assets --source hf
 
-# One-time SM120 NVFP4 quantization for SenseNova-Realita V1.0 -> REALITA_NVFP4_DIR
-python -m rh_infinite.realita.core.quantize dit \
-  --src ./models/SenseNova-Realita/transformer_realita \
-  --dst ./models/SenseNova-Realita-NVFP4
+# Optional: Reproduce the exact universal single-file NVFP4 checkpoints yourself from upstream sources
+rh-infinite quantize --engine h3 \
+  --int8c-path ./models/MiniMax-H3-INT8c \
+  --lora-dir ./checkpoints/release_v1 \
+  --model-root ./models/MiniMax-H3 \
+  --output ./models/rh_h3_infinite_exp4c_g080_nvfp4.safetensors
+
+rh-infinite quantize --engine realita \
+  --bf16-dir ./models/SenseNova-Realita/transformer_realita \
+  --output ./models/sensenova_realita_v1_nvfp4.safetensors
 ```
 </details>
 
@@ -193,7 +201,7 @@ pip install "diffusers==0.42.0"
 # 3. Editable install with Blackwell SM120 + SenseNova-Realita extras
 pip install -e ".[blackwell,realita]"
 
-# 4. Configure local model paths & optional OpenAI-compatible LLM credentials
+# 4. Configure single-file NVFP4 paths (`H3_NVFP4_PATH`, `REALITA_NVFP4_PATH`) & optional LLM credentials
 cp .env.example .env
 ```
 
@@ -201,7 +209,7 @@ cp .env.example .env
 
 ```bash
 CUDA_HOME=/usr/local/cuda-13.0 CUDA_ARCH=sm_120 make kernels
-rh-infinite doctor
+rh-infinite doctor --strict
 ```
 
 > All 22 `.so` libraries (`19` H3 + `3` Realita/Qwen-TP4) compile into `./build/` in `~10 s` and accept dynamic runtime geometry — **never recompile when switching resolution, aspect ratio, host, or references**.
@@ -264,6 +272,19 @@ All figures measured directly on **NVIDIA RTX 5090 (32 GiB, `sm_120`, dual PCIe 
 | **RH-H3 Infinite `1-Pass` Rollout** | `768×1344` | `5 / 15 / 30 / 60 s` | `30.6 → 459.5 s` | `6.1 → 74.4 s` | `36.9 / 127.0 / 263.7 / 534.2 s` | **`21.60 GiB` (`Δ=0`)** | 24 GiB GPU ready · **`92.4 MB` Host RAM** |
 | **SenseNova-Realita SM120 `1-Pass`** | `768×1344` | `5 / 15 / 30 / 60 s` | `39.7 → 212.5 s` | `3.8 → 46.0 s` | `43.8 /` **`82.6 / 141.3 / 258.8 s`** | `28.96 GiB` (`Δ=0`) | **`2.06×` faster @ 60 s** (`16.47 GiB` Host RAM) |
 | **SenseNova-Realita SM120 `1-Pass`** | `544×960` | `5 / 15 / 30 / 60 s` | `19.3 → 99.7 s` | `3.1 → 37.5 s` | `22.6 / 43.3 / 74.5 /` **`137.4 s`** | `28.77 GiB` (`Δ=0`) | **`10.40 fps` E2E** (2.29 min for 60 s!) |
+
+### 3. Universal Single-File NVFP4-RHT16 Cold-Load & Strict-Isolation Verification
+
+Measured from a clean isolated install with **ONLY** the two single-file NVFP4 checkpoints (`rh_h3_infinite_exp4c_g080_nvfp4.safetensors` `11.67 GiB` &amp; `sensenova_realita_v1_nvfp4.safetensors` `11.91 GiB`) + shared `H3_MODEL_DIR` VAE/Qwen + `H3_UPSCALER_PATH` (**zero** INT8c, LoRA, 135 GB BF16, or legacy 6-file shards):
+
+| Engine &amp; Isolated Mode | GPUs | Single-FP4 DiT Load | Total Boot (vs. Legacy) | Steady Performance | Peak VRAM / GPU |
+| :--- | :---: | :---: | :---: | :--- | :---: |
+| **RH-H3 Infinite `2+2` Cinema** (`768×1344`) | `1× 5090` | **`2.71 s`** *(base `12.20 GiB`)* | **`6.3–6.7×` faster** *(vs. `17–18.1 s`)* | DiT `31.71 s` (`LBH-2D 464 ms`), VAE `9.29 s` | **`20.12 GiB`** (`< 24 GiB`) |
+| **RH-H3 Infinite `TP4×CP1` Live** (`768×1344`) | `4× 5090` | **`2.92 s`** (`0.79 s + 2.13 s`) | **`46.7 s`** *(vs. `73.0 s`, **`-26.3 s`**)* | DiT `7.85 s`, VAE `1.86 s`, E2E `9.94 s` (`RTF 2.34`) | `23.73 GiB` |
+| **RH-H3 Infinite `serve` (`TP4×CP2`)** (`768×1344`) | `8× 5090` | **`5.44 s`** (`0.81 s + 4.63 s`) | **`49.7 s`** *(vs. `89.9 s`, **`1.8×` faster**)* | W1 `/dev/shm` IPC `36 ms`, DiT `3.07 s` | `15.45–17.20 GiB` |
+| **SenseNova-Realita `1-GPU`** (`544×960` 5 s) | `1× 5090` | **`2.38 s`** *(base `10.16 GiB`)* | Zero 135 GB BF16 *(Qwen fallback `0.94 s`)* | DiT `31.20 s`, VAE `11.35 s`, E2E `42.98 s` | `28.85 GiB` |
+| **SenseNova-Realita `TP4×CP1` Live** (`640×1152`) | `4× 5090` | **`2.94 s`** (`4.9 GiB/GPU`) | **`41.65 s`** total stack | DiT `420.5 ms`, VAE `131.0 ms`, **`30.82 fps`** (`RTF 0.753`) | `18.04–19.87 GiB` |
+| **SenseNova-Realita `TP4×CP2` Live** (`768×1344`) | `8× 5090` | **`4.38 s`** (`4.9 GiB/GPU`) | **`55.06 s`** total stack | 8-GPU Switch-Aware VAE `79.6–108.4 ms`, **`24.69 fps`** (`27.6` peak) | `17.64–23.14 GiB` |
 
 ---
 

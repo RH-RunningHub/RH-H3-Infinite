@@ -8,7 +8,6 @@ Supports:
 """
 from __future__ import annotations
 
-import json
 import time
 from pathlib import Path
 from typing import Any, Literal
@@ -57,7 +56,11 @@ class RealitaSM120Transformer(nn.Module):
         self.tp_size = len(self.devs)
         self.lead_dev = self.devs[0]
 
-        cfg = json.loads((self.tr_dir / "config.json").read_text())
+        self.store = RealitaNVFP4WeightStore(
+            self.tr_dir, devs=self.devs, do_rht=do_rht, keep_bf16_layers=keep_bf16_layers
+        )
+        self.tr_dir = self.store.tr_dir
+        cfg = self.store.cfg
         self.cfg = cfg
         self.num_layers = int(cfg["num_layers"])
         self.hidden_size = int(cfg["hidden_size"])
@@ -76,9 +79,6 @@ class RealitaSM120Transformer(nn.Module):
         )
         self.adaln_by_rank = [self.adaln_cache.to_device(d) for d in self.devs]
 
-        self.store = RealitaNVFP4WeightStore(
-            self.tr_dir, devs=self.devs, do_rht=do_rht, keep_bf16_layers=keep_bf16_layers
-        )
         self.pipe = RealitaTPPipeline(self.store, max_m=max_m)
 
         patch_t, patch_h, patch_w = cfg["patch_size"]
