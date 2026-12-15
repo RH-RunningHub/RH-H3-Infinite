@@ -545,6 +545,10 @@
 
   function idleLineFor(rec) {
     const pui = state.presenceUI || {};
+    const thought = String(rec.thought || '').trim();
+    if (thought && thought !== pui.idle_thought) {
+      return `(${thought})`;
+    }
     if (rec.prompt_state === 'PRESENCE_AFTERGLOW') {
       return pui.afterglow_feed_label || (state.locale === 'zh' ? '(余韵微笑 · 放松在场)' : '(Warm lingering smile · relaxed on camera)');
     }
@@ -720,8 +724,10 @@
     $('stateBadge').textContent = d.ready ? `LIVE · ${Number(d.elapsed_s || 0).toFixed(1)}s` : tr('warming_up');
 
     const activeMode = (d.latest && d.latest.broadcast_mode) || d.broadcast_mode || 'passive';
-    $('modePassiveBtn').classList.toggle('active', activeMode === 'passive');
-    $('modeProactiveBtn').classList.toggle('active', activeMode === 'proactive');
+    if (Date.now() > (state._modeLatchUntil || 0)) {
+      $('modePassiveBtn').classList.toggle('active', activeMode === 'passive');
+      $('modeProactiveBtn').classList.toggle('active', activeMode === 'proactive');
+    }
 
     if (d.latest) {
       const L = d.latest;
@@ -911,9 +917,19 @@
       else if (e.key === 'm' || e.key === 'M') { e.preventDefault(); toggleMute(); }
     });
 
-    // Broadcast Mode
-    $('modePassiveBtn').onclick = () => fetch('/api/v1/mode', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode: 'passive' }) });
-    $('modeProactiveBtn').onclick = () => fetch('/api/v1/mode', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode: 'proactive' }) });
+    // Broadcast Mode (instant optimistic toggle + 6s latch while driver transitions on next window boundary)
+    const setBroadcastMode = (mode) => {
+      state._modeLatchUntil = Date.now() + 6000;
+      $('modePassiveBtn').classList.toggle('active', mode === 'passive');
+      $('modeProactiveBtn').classList.toggle('active', mode === 'proactive');
+      fetch('/api/v1/mode', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode }),
+      }).catch(() => {});
+    };
+    $('modePassiveBtn').onclick = () => setBroadcastMode('passive');
+    $('modeProactiveBtn').onclick = () => setBroadcastMode('proactive');
 
     // Send Chat
     const doSend = () => {

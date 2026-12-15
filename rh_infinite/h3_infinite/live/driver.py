@@ -604,6 +604,7 @@ def run_live_driver(
             client.release_lease(owner=owner)
         except H3ModelServerError:
             pass
+        client.close()
         raise
 
     session_version = 1
@@ -693,6 +694,7 @@ def run_live_driver(
     playback_origin_wall: float | None = None
     playback_origin_epoch: float | None = None
     playback_origin_f: int = 0
+    last_win_wall: float | None = None
     vram_peak = 0.0
 
     def _yield_lease_and_wait() -> None:
@@ -728,13 +730,14 @@ def run_live_driver(
 
     try:
         while not stopping and (num_windows == 0 or w_idx < num_windows):
-            try:
-                if client.lease_status(owner=owner).get("is_preempted"):
-                    _yield_lease_and_wait()
-                    if stopping:
-                        break
-            except H3ModelServerError:
-                pass
+            if seg_w_idx == 0:
+                try:
+                    if client.lease_status(owner=owner).get("is_preempted"):
+                        _yield_lease_and_wait()
+                        if stopping:
+                            break
+                except H3ModelServerError:
+                    pass
 
             for cmd in ctrl_poller.poll_all():
                 act = str(cmd.get("action", "")).strip().lower()
@@ -777,24 +780,38 @@ def run_live_driver(
                     seg_w_idx = 0
                     playback_origin_wall = None
                     playback_origin_epoch = None
+                    last_win_wall = None
                     session_version += 1
                     _write_ready()
 
             is_last = num_windows > 0 and w_idx == num_windows - 1
             is_seg_w0 = seg_w_idx == 0
 
-            meta_w = brain.next_plan()
+            buf_rem_now = (
+                ((cur_f - playback_origin_f) / 24.0) - (time.perf_counter() - playback_origin_wall)
+                if playback_origin_wall is not None
+                else 0.0
+            )
+            # Zero-stall live scheduling: never freeze GPU waiting for LLM when playback buffer is tight!
+            safe_plan_wait = (
+                max(0.0, min(0.20, buf_rem_now - speech_e2e_est - 0.65))
+                if playback_origin_wall is not None
+                else 0.0
+            )
+            meta_w = brain.next_plan(max_wait_s=safe_plan_wait)
             plan_done_epoch = time.time()
             matched_ev = meta_w.get("event")
             use_speech_slot = bool(meta_w["uses_audio_ref"])
             cur_lt = speech_spec["latent_frames"] if use_speech_slot else idle_spec["latent_frames"]
 
+            # Only arm idle-abort when playback buffer safely absorbs the discarded DiT step without stuttering!
             can_abort_idle = bool(
                 cfg.engine.idle_abort
                 and (not use_speech_slot)
                 and (meta_w.get("broadcast_state") == "presence_idle")
                 and (not is_last)
                 and (not is_seg_w0)
+                and (buf_rem_now >= speech_e2e_est + 1.60)
             )
             abort_id = f"ab_{uuid.uuid4().hex[:10]}" if can_abort_idle else None
             stop_watch = threading.Event()
@@ -811,6 +828,7 @@ def run_live_driver(
 
                 threading.Thread(target=_watch_urgent, daemon=True).start()
 
+            release_prev = [prev_handle_id] if ((not is_seg_w0) and prev_handle_id) else None
             try:
                 res = client.generate_window(
                     owner=owner,
@@ -833,6 +851,8 @@ def run_live_driver(
                         "apply_deflicker": False,
                     },
                     abort_id=abort_id,
+                    release_handle_ids=release_prev,
+                    zero_copy_pooled=True,
                 )
             except H3ModelServerError as exc:
                 stop_watch.set()
@@ -849,17 +869,11 @@ def run_live_driver(
                 brain.cancel_last_presence_window()
                 continue
 
-            old_h = prev_handle_id
             prev_handle_id = res.handle_id
-            if old_h:
-                try:
-                    client.release_handles([old_h])
-                except H3ModelServerError:
-                    pass
 
             assert res.rgb is not None and res.wav is not None
             post_np = res.rgb
-            wave_t = torch.from_numpy(res.wav)
+            wave_t = torch.from_numpy(res.wav.copy())
             if wave_t.ndim == 2:
                 wave_t = wave_t.unsqueeze(0)
             emit_len = int(post_np.shape[0])
@@ -886,6 +900,9 @@ def run_live_driver(
                 playback_origin_f = cur_f
 
             egress.submit_async(post_np, wave_t, cur_f, cut, is_silent=(not use_speech_slot))
+            now_win_wall = time.perf_counter()
+            wall_dt_s = round(now_win_wall - last_win_wall, 3) if last_win_wall is not None else 0.0
+            last_win_wall = now_win_wall
             gen_done_epoch = time.time()
 
             dt_qwen = float(res.timing.get("qwen_s", 0.0))
@@ -930,6 +947,13 @@ def run_live_driver(
                 "mode": meta_w["audio_mode"],
                 "broadcast_mode": meta_w.get("broadcast_mode", cfg.agent.mode),
                 "broadcast_state": meta_w.get("broadcast_state", ""),
+                "prompt_state": meta_w.get("prompt_state", ""),
+                "route_tag": meta_w.get("route_tag", ""),
+                "chapter": meta_w.get("chapter", ""),
+                "topic_note": meta_w.get("topic_note", ""),
+                "thought": meta_w.get("thought", ""),
+                "body_en": meta_w.get("body_en", ""),
+                "affect": meta_w.get("affect") or {},
                 "say": meta_w["spoken_line"],
                 "event": matched_ev,
                 "plan_latency_s": plan_lat_s,
@@ -941,6 +965,7 @@ def run_live_driver(
                 "vae_s": round(dt_vae, 3),
                 "ipc_s": round(dt_ipc, 4),
                 "e2e_s": round(dt_e2e, 3),
+                "wall_dt_s": wall_dt_s,
                 "rtf": round(rtf, 3),
                 "seam": round(seam_j, 2),
                 "seam_peak": round(seam_peak, 2),
@@ -1002,6 +1027,7 @@ def run_live_driver(
             client.release_lease(owner=owner)
         except H3ModelServerError:
             pass
+        client.close()
 
     summary = {
         "driver": "decoupled_h3_live_driver",

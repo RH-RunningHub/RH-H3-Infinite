@@ -6,8 +6,10 @@ Demo Web Studio, and Evaluation scripts) so clients start in `~0.5s` with ZERO G
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -21,6 +23,7 @@ from .protocol import (
     DEFAULT_MODEL_SERVER_HOST,
     DEFAULT_MODEL_SERVER_PORT,
     RefSpec,
+    ShmZeroCopyReader,
     read_shm_array,
 )
 
@@ -79,6 +82,22 @@ class H3ServerClient:
             else:
                 self.base_url = f"http://{host}:{int(port)}"
         self.timeout_s = float(timeout_s)
+        self._parsed = urllib.parse.urlsplit(self.base_url)
+        self._tls = threading.local()
+        self._all_conns_lock = threading.Lock()
+        self._all_conns: list[http.client.HTTPConnection] = []
+        self._shm_reader = ShmZeroCopyReader()
+
+    def close(self) -> None:
+        self._shm_reader.close()
+        with self._all_conns_lock:
+            for c in self._all_conns:
+                try:
+                    c.close()
+                except Exception:
+                    pass
+            self._all_conns.clear()
+        self._tls = threading.local()
 
     @classmethod
     def from_env(cls, *, timeout_s: float = 180.0) -> "H3ServerClient":
@@ -91,6 +110,57 @@ class H3ServerClient:
         url = os.environ.get("H3_SERVER_URL", "").strip()
         return cls(base_url=url or None, timeout_s=timeout_s)
 
+    def _request_keepalive(
+        self,
+        method: str,
+        path: str,
+        data: bytes | None,
+        headers: dict[str, str],
+        timeout_s: float,
+    ) -> tuple[int, bytes]:
+        """Thread-local HTTP/1.1 keep-alive RPC (concurrent `abort_window` never blocks on `generate_window`)."""
+        host = self._parsed.hostname or DEFAULT_MODEL_SERVER_HOST
+        port = self._parsed.port or (443 if self._parsed.scheme == "https" else 80)
+        full_path = f"{self._parsed.path.rstrip('/')}{path}"
+        req_headers = {"Connection": "keep-alive", **headers}
+        if data is not None:
+            req_headers["Content-Length"] = str(len(data))
+
+        for attempt in range(2):
+            conn: http.client.HTTPConnection | None = getattr(self._tls, "conn", None)
+            try:
+                if conn is None:
+                    cls = http.client.HTTPSConnection if self._parsed.scheme == "https" else http.client.HTTPConnection
+                    conn = cls(host, port, timeout=timeout_s)
+                    self._tls.conn = conn
+                    with self._all_conns_lock:
+                        self._all_conns.append(conn)
+                else:
+                    conn.timeout = timeout_s
+                    if conn.sock is not None:
+                        conn.sock.settimeout(timeout_s)
+                conn.request(method, full_path, body=data, headers=req_headers)
+                resp = conn.getresponse()
+                raw = resp.read()
+                status = int(resp.status)
+                if resp.will_close:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+                    self._tls.conn = None
+                return status, raw
+            except (http.client.HTTPException, ConnectionError, BrokenPipeError, OSError):
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+                self._tls.conn = None
+                if attempt == 1:
+                    raise
+        raise RuntimeError("unreachable")
+
     def _request(
         self,
         method: str,
@@ -99,27 +169,26 @@ class H3ServerClient:
         *,
         timeout_s: float | None = None,
     ) -> dict[str, Any]:
-        url = f"{self.base_url}{path}"
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
         headers = {"Content-Type": "application/json"} if data is not None else {}
-        req = urllib.request.Request(url, data=data, headers=headers, method=method)
+        eff_timeout = float(timeout_s or self.timeout_s)
         try:
-            with urllib.request.urlopen(req, timeout=timeout_s or self.timeout_s) as resp:
-                raw = resp.read().decode("utf-8")
-                return json.loads(raw) if raw else {}
-        except urllib.error.HTTPError as exc:
-            raw = exc.read().decode("utf-8", errors="ignore")
+            status, raw_bytes = self._request_keepalive(method, path, data, headers, eff_timeout)
+        except (http.client.HTTPException, TimeoutError, OSError) as exc:
+            raise H3ModelServerError(f"{method} {path} connection error: {exc}", status_code=0) from exc
+
+        raw = raw_bytes.decode("utf-8", errors="ignore")
+        if status >= 400:
             try:
                 body = json.loads(raw)
             except Exception:
                 body = {"detail": raw}
             raise H3ModelServerError(
-                f"{method} {path} failed ({exc.code}): {body.get('detail') or body}",
-                status_code=exc.code,
+                f"{method} {path} failed ({status}): {body.get('detail') or body}",
+                status_code=status,
                 payload=body,
-            ) from exc
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            raise H3ModelServerError(f"{method} {path} connection error: {exc}", status_code=0) from exc
+            )
+        return json.loads(raw) if raw else {}
 
     def health(self, *, timeout_s: float = 5.0) -> dict[str, Any]:
         return self._request("GET", "/v1/health", timeout_s=timeout_s)
@@ -210,11 +279,13 @@ class H3ServerClient:
         steps: int = 4,
         stabilize: dict[str, Any] | None = None,
         abort_id: str | None = None,
+        release_handle_ids: list[str] | None = None,
         mode: str = "ref2va",
         n_chunks: int | None = None,
         motion_text: str = "",
         engine_kwargs: dict[str, Any] | None = None,
         unlink_shm: bool = True,
+        zero_copy_pooled: bool = False,
     ) -> WindowResult:
         payload: dict[str, Any] = {
             "owner": owner,
@@ -232,6 +303,7 @@ class H3ServerClient:
             "steps": int(steps),
             "stabilize": stabilize or {},
             "abort_id": abort_id,
+            "release_handle_ids": list(release_handle_ids or []),
             "mode": mode,
             "n_chunks": n_chunks,
             "motion_text": motion_text,
@@ -258,8 +330,9 @@ class H3ServerClient:
                 engine=str(resp.get("engine", "h3")),
             )
 
-        rgb = read_shm_array(resp["rgb_shm"], unlink=unlink_shm) if resp.get("rgb_shm") else None
-        wav = read_shm_array(resp["wav_shm"], unlink=unlink_shm) if resp.get("wav_shm") else None
+        reader = self._shm_reader.read if zero_copy_pooled else read_shm_array
+        rgb = reader(resp["rgb_shm"], unlink=unlink_shm) if resp.get("rgb_shm") else None
+        wav = reader(resp["wav_shm"], unlink=unlink_shm) if resp.get("wav_shm") else None
         return WindowResult(
             aborted=False,
             handle_id=resp.get("handle_id"),

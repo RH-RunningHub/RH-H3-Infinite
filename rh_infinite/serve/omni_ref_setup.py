@@ -247,6 +247,33 @@ class OmniRefSlotSetup:
         self.target_vi = self.meta["video_indices"][self.ncv :].cpu()
         self.target_ai = self.meta["audio_indices"][self.nca :].cpu()
         self._anchor_rows_cache: Any = None
+        self._vis_source_ids: tuple[int, ...] = tuple(id(t) for t in condition_latents)
+        self._aud_source_ids: tuple[int, ...] = tuple(id(t) for t in (audio_condition_latents if self.uses_audio_ref else ()))
+
+    @staticmethod
+    def compute_layout_signature(
+        *,
+        text_token_tags: Any,
+        condition_latents: list[Any],
+        audio_condition_latents: list[Any],
+        width: int,
+        height: int,
+        latent_frames: int = 37,
+        uses_audio_ref: bool = True,
+    ) -> tuple[Any, ...]:
+        """O(1) pure-integer geometric layout signature matching `layout_signature()` (~0.01ms, zero tensor allocs)."""
+        spec = h3_window_spec(latent_frames)
+        t_val = int(spec["latent_frames"])
+        n_text = int(text_token_tags.numel()) if hasattr(text_token_tags, "numel") else len(text_token_tags)
+        vis_shapes = tuple(tuple(int(x) for x in t.shape) for t in condition_latents)
+        ncv = sum(s[2] * (s[3] // 2) * (s[4] // 2) for s in vis_shapes)
+        if uses_audio_ref and audio_condition_latents:
+            aud_shapes = tuple(tuple(int(x) for x in t.shape) for t in audio_condition_latents)
+            nca = sum(s[0] for s in aud_shapes)
+        else:
+            aud_shapes = ()
+            nca = 0
+        return (int(width), int(height), t_val, n_text, ncv, nca, vis_shapes, aud_shapes)
 
     def layout_signature(self) -> tuple[Any, ...]:
         """Exact geometric signature determining whether an `NVFP4CanvasStack` CUDA graph can be reused."""
@@ -261,25 +288,31 @@ class OmniRefSlotSetup:
         condition_latents: list[Any] | None = None,
         audio_condition_latents: list[Any] | None = None,
     ) -> None:
-        """Hot-swap prompt embeddings (and optional same-shape ref latents) in <1ms without rebuilding stack."""
+        """Hot-swap prompt embeddings (and optional same-shape ref latents) in <0.1ms without rebuilding stack."""
         torch = self._deps["torch"]
-        self.meta["prompt_embeds"] = prompt_embeds.to(device=0, dtype=torch.bfloat16)
+        self.meta["prompt_embeds"] = prompt_embeds.to(device=0, dtype=torch.bfloat16, non_blocking=True)
         if condition_latents is not None:
-            new_vis = [t.float().cpu().contiguous() for t in condition_latents]
-            if [t.shape for t in new_vis] != [t.shape for t in self.vis_lats]:
-                raise ValueError("Cannot update_in_place when condition_latents shapes differ")
-            self.vis_lats = new_vis
-            self._anchor_rows_cache = None
+            vis_ids = tuple(id(t) for t in condition_latents)
+            if vis_ids != self._vis_source_ids:
+                new_vis = [t.float().cpu().contiguous() for t in condition_latents]
+                if [t.shape for t in new_vis] != [t.shape for t in self.vis_lats]:
+                    raise ValueError("Cannot update_in_place when condition_latents shapes differ")
+                self.vis_lats = new_vis
+                self._vis_source_ids = vis_ids
+                self._anchor_rows_cache = None
         if audio_condition_latents is not None and self.uses_audio_ref:
-            new_aud = [t.float().cpu().contiguous() for t in audio_condition_latents]
-            if [t.shape for t in new_aud] != [t.shape for t in self.aud_lats]:
-                raise ValueError("Cannot update_in_place when audio_condition_latents shapes differ")
-            self.aud_lats = new_aud
-            self.vr = (
-                torch.cat(new_aud, dim=0).to(0).contiguous()
-                if new_aud
-                else torch.empty((0, 32), dtype=torch.float32, device=0)
-            )
+            aud_ids = tuple(id(t) for t in audio_condition_latents)
+            if aud_ids != self._aud_source_ids:
+                new_aud = [t.float().cpu().contiguous() for t in audio_condition_latents]
+                if [t.shape for t in new_aud] != [t.shape for t in self.aud_lats]:
+                    raise ValueError("Cannot update_in_place when audio_condition_latents shapes differ")
+                self.aud_lats = new_aud
+                self._aud_source_ids = aud_ids
+                self.vr = (
+                    torch.cat(new_aud, dim=0).to(0).contiguous()
+                    if new_aud
+                    else torch.empty((0, 32), dtype=torch.float32, device=0)
+                )
 
     def make_anchor_rows(self) -> Any:
         torch = self._deps["torch"]

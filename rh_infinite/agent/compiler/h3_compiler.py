@@ -71,6 +71,7 @@ class H3PromptCompiler:
             win.visual_intent_en,
             envelope=v.motion_envelope,
             is_silent=(not is_speech),
+            max_words=52 if (not is_speech) else 38,
         )
         if custom_action.lower().startswith("relaxes with lips"):
             custom_action = ""
@@ -93,6 +94,7 @@ class H3PromptCompiler:
             parts: list[str] = []
 
             # Select exact physical boundary state: FLOW_RESUME | PAUSED_ONSET | SOFT_ONSET | TURN_FLOW
+            prev_pose = (self.posture.state.end_posture_en or "").strip()
             if win.resumes:
                 prompt_state = "FLOW_RESUME"
                 speak_head = f"Continuing mid-sentence without interruption, directly on the next word with zero filler, <Subject 1> (S1) speaks via <Audio 1> ({tone}): "
@@ -101,7 +103,10 @@ class H3PromptCompiler:
                 speak_head = f"{onset_g} <Subject 1> (S1) speaks via <Audio 1> ({tone}): "
             elif win.prev_closed_lip:
                 prompt_state = "SOFT_ONSET"
-                speak_head = f"From {poss} closed-lip smile, {onset_g} <Subject 1> (S1) speaks via <Audio 1> ({tone}): "
+                if prev_pose and ("left" in prev_pose.lower() or "right" in prev_pose.lower() or "down" in prev_pose.lower() or "away" in prev_pose.lower()):
+                    speak_head = f"Turning smoothly back forward from {genderize_en(prev_pose, gender)}, {onset_g} <Subject 1> (S1) speaks via <Audio 1> ({tone}): "
+                else:
+                    speak_head = f"From {poss} closed-lip smile, {onset_g} <Subject 1> (S1) speaks via <Audio 1> ({tone}): "
             else:
                 prompt_state = "TURN_FLOW"
                 speak_head = f"Continuing naturally after a quick breath, {onset_g} <Subject 1> (S1) speaks via <Audio 1> ({tone}): "
@@ -144,23 +149,43 @@ class H3PromptCompiler:
             )
             action_summary = f"[{prompt_state}] {summary_g}"
             self.posture.commit(action_summary, is_speech=True, continues=win.continues)
+            self.posture.state.end_posture_en = "facing forward warmly engaged with relaxed shoulders"
             return prompt, action_summary, prompt_state
 
-        # State 4: PRESENCE_IDLE / PRESENCE_AFTERGLOW (Config-driven living real-streamer presence!)
+        # State 4: PRESENCE_IDLE / PRESENCE_AFTERGLOW (Embodied continuous multi-window presence!)
         used_afterglow = bool(win.afterglow or self.posture.prev_was_speech)
         prompt_state = "PRESENCE_AFTERGLOW" if used_afterglow else "PRESENCE_IDLE"
         if custom_action_g:
-            idle_desc_g = (
-                f"{subj_pron} {custom_action_g.rstrip('.')} naturally at 1x speed, "
-                f"then settles back with closed lips and a relaxed smile as {genderize_en(self.choreographer.env_motion_clause, gender)}"
+            start_pose = genderize_en(
+                (win.start_posture_en or self.posture.state.end_posture_en or "facing forward comfortably").strip(),
+                gender,
             )
-            idle_summary_g = custom_action_g
+            end_pose = genderize_en((win.end_posture_en or "").strip(), gender)
+            env_g = genderize_en(self.choreographer.env_motion_clause, gender)
+            act_body = custom_action_g.rstrip(".")
+            if act_body and act_body[0].isupper() and (len(act_body) == 1 or act_body[1].islower()):
+                act_body = act_body[0].lower() + act_body[1:]
+            # True cross-window embodiment continuity: NO forced "settles back smiling forward" reset!
+            end_clause = f" {subj_pron} finishes {end_pose}." if end_pose else ""
+            idle_desc_g = (
+                f"Continuing smoothly from {start_pose}, {subj_lo} {act_body} at natural 1x human speed.{end_clause} "
+                f"{env_g}"
+            ).strip()
+            raw_sum = sanitize_visual_intent(
+                win.presence_summary_en, envelope=v.motion_envelope, is_silent=True, max_words=18
+            )
+            if raw_sum and not raw_sum.lower().startswith("relaxes with lips"):
+                idle_summary_g = genderize_en(raw_sum, gender)
+            else:
+                idle_summary_g = " ".join(custom_action_g.split()[:14]).rstrip(" .,;")
+            next_end_posture = end_pose or start_pose
         else:
             idle_desc, idle_summary = self.choreographer.next_idle_choreography(
                 afterglow=used_afterglow, mood=win.mood, window_s=self.idle_window_s
             )
             idle_desc_g = genderize_en(idle_desc, gender)
             idle_summary_g = genderize_en(idle_summary, gender)
+            next_end_posture = self.choreographer.current_posture_desc(gender=gender)
         # Silent-window speech-verb firewall: strip any accidental speaking/talking cues from `scene_desc_en`
         # so MiniMax-H3 NEVER hallucinates off-script babble during PRESENCE_IDLE!
         silent_scene_desc = re.sub(
@@ -176,7 +201,7 @@ class H3PromptCompiler:
         prompt = (
             f"{self.host.shared_prefix_silent()}\n"
             f"summary:\n[reference generation] Static medium close-up, no cut: "
-            f"<Subject 1> stays naturally on camera at 1x speed, {idle_summary_g}.\n\n"
+            f"<Subject 1> {idle_summary_g}.\n\n"
             f"retention_analysis:\n"
             f"<Subject 1> ([Shot 1]): fully_preserved - identity, outfit, scene.\n"
             f"{v.retention_env_en}\n\n"
@@ -189,4 +214,5 @@ class H3PromptCompiler:
         )
         action_summary = f"[{prompt_state}] {idle_summary_g}"
         self.posture.commit(action_summary, is_speech=False, continues=False)
+        self.posture.state.end_posture_en = next_end_posture
         return prompt, action_summary, prompt_state

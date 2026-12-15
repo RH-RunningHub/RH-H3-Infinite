@@ -23,6 +23,7 @@ from typing import Any, Callable
 from ..cognition.affect import AffectModel
 from ..cognition.critique import CritiqueGate
 from ..cognition.director import ShowDirector
+from ..cognition.presence_planner import PresenceArcPlanner
 from ..cognition.realizer import HostRealizer
 from ..compiler.h3_compiler import H3PromptCompiler
 from ..grounding.loader import load_host_package
@@ -39,7 +40,9 @@ from ..schema.plan import (
     BroadcastMode,
     BroadcastState,
     CarryState,
+    EmbodimentState,
     PackedWindow,
+    PresenceBeat,
     RenderPlan,
     TimelineUnit,
     VisualExprState,
@@ -97,6 +100,7 @@ class LiveHostRuntime:
         self.director = ShowDirector(self.memory, self.affect, mode=self.mode)
         self.critique = CritiqueGate(self.host, self.memory.anti_repeat)
         self.realizer = HostRealizer(self.host, self.assembler, self.critique, llm_fn, mode=self.mode)
+        self.presence_planner = PresenceArcPlanner(self.host, llm_fn)
         self.tl_cfg = TimelineConfig.from_vocal(self.host.vocal, window_s=window_s, language=self.host.persona.language)
         self.packer = RollingWindowPacker(self.tl_cfg)
         self.compiler = H3PromptCompiler(self.host, idle_window_s=self.idle_window_s)
@@ -107,6 +111,9 @@ class LiveHostRuntime:
         self._state_lock = threading.Lock()
         self._timeline_cv = threading.Condition(self._state_lock)
         self._timeline: list[TimelineUnit] = []
+        self._presence_queue: list[PresenceBeat] = []
+        self._embodiment = EmbodimentState()
+        self._presence_backoff_until: float = 0.0
         self._carry = CarryState()
         self._turn_seq = 0
         self._sentence_seq = 0
@@ -156,8 +163,10 @@ class LiveHostRuntime:
             self.director.set_mode(m)
             self.realizer.set_mode(m)
             if m == BroadcastMode.PASSIVE:
-                # Flush idle proactive solo lookahead so stream settles gently into Living Presence
+                # Flush idle proactive solo lookahead so stream settles gently into Embodied Presence
                 self._preempt_speculative_locked()
+            else:
+                self._presence_queue.clear()
             self._timeline_cv.notify_all()
         print(f"[LiveHostRuntime] Switched broadcast mode -> {m.value}", flush=True)
         return m
@@ -201,6 +210,8 @@ class LiveHostRuntime:
              sentence if the ENTIRE remaining sentence (ending at `>= Boundary.SENTENCE`) fits in `<= 12` chars!
              NEVER preserves a half-word `Boundary.MINOR` fragment.
         """
+        # Instantly clear queued speculative silent-presence beats when an audience event arrives!
+        self._presence_queue.clear()
         # 1. Preserve any leading prefix of equal-or-higher-priority audience turns (never wipe an un-aired gift!)
         protected: list[TimelineUnit] = []
         rest_start = 0
@@ -385,9 +396,71 @@ class LiveHostRuntime:
 
     def _solo_flow_loop(self) -> None:
         while not self._stop.is_set():
-            # In PASSIVE mode, ZERO speculative solo LLM calls! Idle windows are pure 0ms Living Presence.
             if self.mode == BroadcastMode.PASSIVE:
-                time.sleep(0.08)
+                # PASSIVE mode keeps the brain AWAKE in silent-presence modality (`PresenceArcLane`):
+                # asynchronously plans continuous 3-window embodied visual arcs (~1 call / 13s, 0ms render wait!)
+                with self._state_lock:
+                    q_len = len(self._presence_queue)
+                    has_tl = bool(self._timeline)
+                    busy = self._handling_audience
+                    emb_snap = copy.deepcopy(self._embodiment)
+                    # Chain seamlessly from the last already-queued beat's end posture!
+                    if self._presence_queue:
+                        emb_snap.posture_en = self._presence_queue[-1].end_posture_en
+                        tail_acts = [b.summary_en for b in self._presence_queue if b.summary_en]
+                        if tail_acts:
+                            emb_snap.recent_actions = (emb_snap.recent_actions + tail_acts)[-8:]
+                        tail_th = [b.arc_theme for b in self._presence_queue if b.arc_theme]
+                        if tail_th:
+                            emb_snap.recent_themes = (emb_snap.recent_themes + tail_th)[-6:]
+                    need_afterglow = bool(self.compiler.posture.prev_was_speech and q_len == 0)
+                    my_turn_seq = self._turn_seq
+                    backoff_until = self._presence_backoff_until
+                    host_id_snap = self.host.host_id
+
+                if (
+                    busy
+                    or has_tl
+                    or q_len >= 2
+                    or self.arbiter.pending_count() > 0
+                    or self.bus.has_pending()
+                    or time.monotonic() < backoff_until
+                ):
+                    time.sleep(0.08)
+                    continue
+
+                my_epoch = self.arbiter.epoch
+                snap = self.memory.snapshot_for_cognition(buffered_s=0.0)
+                aff = self.affect.current()
+                beats = self.presence_planner.plan_arc(
+                    snap=snap,
+                    embodiment=emb_snap,
+                    affect=aff,
+                    epoch=my_epoch,
+                    afterglow=need_afterglow,
+                    num_beats=3,
+                    window_s=self.idle_window_s,
+                    is_aborted_fn=lambda: (
+                        self._stop.is_set()
+                        or self.mode != BroadcastMode.PASSIVE
+                        or self.arbiter.epoch != my_epoch
+                        or self._handling_audience
+                        or self._turn_seq != my_turn_seq
+                        or self.host.host_id != host_id_snap
+                    ),
+                )
+                with self._state_lock:
+                    if not beats:
+                        self._presence_backoff_until = time.monotonic() + 8.0
+                    elif (
+                        self.mode == BroadcastMode.PASSIVE
+                        and self.arbiter.epoch == my_epoch
+                        and (not self._handling_audience)
+                        and self._turn_seq == my_turn_seq
+                        and self.host.host_id == host_id_snap
+                    ):
+                        self._presence_queue.extend(beats)
+                        self._presence_backoff_until = 0.0
                 continue
 
             with self._state_lock:
@@ -454,12 +527,33 @@ class LiveHostRuntime:
                 check_epoch=None,
             )
 
-    def _make_presence_window(self, *, wid: int) -> tuple[PackedWindow, CarryState]:
-        """Synthesize a 0ms, zero-LLM Living Presence window (`PRESENCE_IDLE` / Afterglow)."""
+    def _make_presence_window(self, *, wid: int) -> tuple[PackedWindow, CarryState, PresenceBeat | None]:
+        """Synthesize a 0ms Embodied Living Presence window (`PRESENCE_IDLE` / Afterglow).
+
+        Consumes the next pre-planned continuous `PresenceBeat` from `_presence_queue` when ready
+        (0ms wait!), carrying continuous `start_posture_en -> end_posture_en` across windows;
+        falls back smoothly when cold-starting or offline.
+        """
         W = self.idle_window_s
         afterglow = self.compiler.posture.prev_was_speech
         aff = self.affect.step(BroadcastState.PRESENCE_IDLE)
         pui = self.host.effective_presence_ui()
+
+        beat: PresenceBeat | None = None
+        if self._presence_queue:
+            cand = self._presence_queue[0]
+            if cand.epoch == self.arbiter.epoch:
+                beat = self._presence_queue.pop(0)
+            else:
+                self._presence_queue.clear()
+
+        if beat is not None:
+            self._embodiment.posture_en = beat.end_posture_en or self._embodiment.posture_en
+            if beat.summary_en:
+                self._embodiment.recent_actions = (self._embodiment.recent_actions + [beat.summary_en])[-8:]
+            if beat.arc_theme and (not self._embodiment.recent_themes or self._embodiment.recent_themes[-1] != beat.arc_theme):
+                self._embodiment.recent_themes = (self._embodiment.recent_themes + [beat.arc_theme])[-6:]
+
         win = PackedWindow(
             audio_mode="silent_or_foley",
             say="",
@@ -471,18 +565,26 @@ class LiveHostRuntime:
             continues=False,
             crosses_turns=False,
             broadcast_state=BroadcastState.PRESENCE_IDLE.value,
-            mood=aff.mood_label,
-            expr_state=VisualExprState.AFTERGLOW.value if afterglow else VisualExprState.CALM_PRESENCE.value,
+            mood=beat.mood if beat is not None else aff.mood_label,
+            expr_state=(
+                beat.expr_state
+                if beat is not None
+                else (VisualExprState.AFTERGLOW.value if afterglow else VisualExprState.CALM_PRESENCE.value)
+            ),
             voice_tone_en=aff.voice_tone_en(),
-            visual_intent_en="",
+            visual_intent_en=beat.action_en if beat is not None else "",
             lead_why="",
             tail_why="",
-            thought=pui.idle_thought,
-            topic=pui.idle_chapter,
+            thought=(beat.thought if beat is not None else pui.idle_thought),
+            topic=(pui.idle_chapter),
             prev_closed_lip=True,
             is_first_window=(wid == 0),
             afterglow=afterglow,
+            llm_s=beat.llm_s if beat is not None else 0.0,
             consumed_units=0,
+            start_posture_en=beat.start_posture_en if beat is not None else self._embodiment.posture_en,
+            end_posture_en=beat.end_posture_en if beat is not None else "",
+            presence_summary_en=beat.summary_en if beat is not None else "",
         )
         new_carry = CarryState(
             silence_s=self._carry.silence_s + W,
@@ -490,7 +592,7 @@ class LiveHostRuntime:
             after=Boundary.TOPIC,
             prev_continued=False,
         )
-        return win, new_carry
+        return win, new_carry, beat
 
     def reload_host(self, new_host: HostPackage, *, reset_timeline: bool = False) -> None:
         """Hot-reload HostPackage persona, prompts, UI metadata, and compiler in <50ms without restarting!"""
@@ -499,10 +601,14 @@ class LiveHostRuntime:
             self.memory.host = new_host
             self.director.reload_host(new_host)
             self.realizer.reload_host(new_host)
+            self.presence_planner.reload_host(new_host)
             self.compiler = H3PromptCompiler(new_host, idle_window_s=self.idle_window_s)
+            self._presence_queue.clear()
+            self._presence_backoff_until = 0.0
             if reset_timeline:
                 self._timeline.clear()
                 self._last_presence_snap = None
+                self._embodiment = EmbodimentState()
                 self._carry = CarryState()
                 self._window_id = 0
 
@@ -545,40 +651,54 @@ class LiveHostRuntime:
             self._t_s = snap["t_s"]
             self._carry = snap["carry"]
             self.compiler.posture = snap["posture"]
+            if "embodiment" in snap:
+                self._embodiment = snap["embodiment"]
             self._last_presence_snap = None
         self.memory.rollback_presence_window(snap["window_id"])
         return True
 
     # -- Public Air-Time Commit API ------------------------------------------
 
-    def next_plan(self) -> RenderPlan:
-        """Pack, compile, and commit exactly ONE 4.25s broadcast window AT AIR TIME."""
+    def next_plan(self, *, max_wait_s: float | None = None) -> RenderPlan:
+        """Pack, compile, and commit exactly ONE 4.25s broadcast window AT AIR TIME.
+
+        When `max_wait_s` is provided by a real-time live driver (e.g., `0.0..0.20s` based on
+        available playback buffer slack), this method NEVER blocks the GPU render loop on an
+        in-flight LLM call: if background reply/solo generation hasn't completed within
+        `max_wait_s`, it emits a 0ms Living Presence window immediately and airs the ready reply
+        on the very next window with zero video stall.
+        """
         self._ingest_bus_and_preempt()
+        realtime_nonblocking = max_wait_s is not None
 
         if self._workers_started:
-            # Wait cleanly if FastReplyLane is actively realizing a live viewer reply (+1 window latency!)
-            deadline = time.perf_counter() + 4.5
-            with self._timeline_cv:
-                while (self._handling_audience or self.arbiter.pending_count() > 0) and time.perf_counter() < deadline:
-                    rem = deadline - time.perf_counter()
-                    if rem <= 0:
-                        break
-                    self._timeline_cv.wait(timeout=min(0.15, rem))
-
-                # Only wait for solo lookahead in PROACTIVE mode; PASSIVE mode emits instant 0ms Presence!
-                if self.mode == BroadcastMode.PROACTIVE:
-                    look_deadline = time.perf_counter() + 2.5
-                    while self._buffered_s_locked() < 3.0 and not self._timeline and time.perf_counter() < look_deadline:
-                        rem = look_deadline - time.perf_counter()
+            aud_budget = min(4.5, max(0.0, float(max_wait_s))) if realtime_nonblocking else 4.5
+            if aud_budget > 0.0:
+                deadline = time.perf_counter() + aud_budget
+                with self._timeline_cv:
+                    while (self._handling_audience or self.arbiter.pending_count() > 0) and time.perf_counter() < deadline:
+                        rem = deadline - time.perf_counter()
                         if rem <= 0:
                             break
-                        self._timeline_cv.wait(timeout=min(0.15, rem))
+                        self._timeline_cv.wait(timeout=min(0.05, rem))
 
+            # Only wait for solo lookahead in PROACTIVE mode; PASSIVE mode emits instant 0ms Presence!
             if self.mode == BroadcastMode.PROACTIVE:
-                with self._state_lock:
-                    empty = not self._timeline
-                if empty:
-                    self._generate_one_turn_sync(force_flush_arbiter=True)
+                look_budget = min(2.5, max(0.0, float(max_wait_s))) if realtime_nonblocking else 2.5
+                if look_budget > 0.0:
+                    look_deadline = time.perf_counter() + look_budget
+                    with self._timeline_cv:
+                        while self._buffered_s_locked() < 3.0 and not self._timeline and time.perf_counter() < look_deadline:
+                            rem = look_deadline - time.perf_counter()
+                            if rem <= 0:
+                                break
+                            self._timeline_cv.wait(timeout=min(0.05, rem))
+
+                if not realtime_nonblocking:
+                    with self._state_lock:
+                        empty = not self._timeline
+                    if empty:
+                        self._generate_one_turn_sync(force_flush_arbiter=True)
         else:
             # Deterministic synchronous mode (for offline evals & unit tests!)
             while True:
@@ -599,18 +719,19 @@ class LiveHostRuntime:
                     if self._timeline and self._timeline[0].kind == "quiet":
                         break
 
-        # Atomically pop exactly ONE window from the continuous timeline (or emit 0ms Living Presence!)
+        # Atomically pop exactly ONE window from the continuous timeline (or emit 0ms Embodied Presence!)
         with self._state_lock:
             wid = self._window_id
             t_s = self._t_s
-            if not self._timeline and self.mode == BroadcastMode.PASSIVE:
+            if not self._timeline and (self.mode == BroadcastMode.PASSIVE or realtime_nonblocking):
                 self._last_presence_snap = {
                     "window_id": wid,
                     "t_s": t_s,
                     "carry": copy.deepcopy(self._carry),
                     "posture": copy.deepcopy(self.compiler.posture),
+                    "embodiment": copy.deepcopy(self._embodiment),
                 }
-                win, new_carry = self._make_presence_window(wid=wid)
+                win, new_carry, _ = self._make_presence_window(wid=wid)
                 consumed_units: list[TimelineUnit] = []
                 self._carry = new_carry
             else:
@@ -620,6 +741,10 @@ class LiveHostRuntime:
                 consumed_units = self._timeline[: win.consumed_units]
                 self._timeline = self._timeline[win.consumed_units :]
                 self._carry = new_carry
+                if win.audio_mode == "on_screen_speech":
+                    self._embodiment.posture_en = "facing forward warmly engaged with relaxed shoulders"
+                    # Discard stale silent-presence plans built before this spoken turn
+                    self._presence_queue.clear()
 
             remaining_tids = {u.turn_id for u in self._timeline}
             consumed_tids = {u.turn_id for u in consumed_units}

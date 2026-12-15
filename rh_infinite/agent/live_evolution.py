@@ -108,8 +108,8 @@ class LiveEvolutionBrain:
         )
         self.host = self.runtime.host
 
-    def next_plan(self) -> dict[str, Any]:
-        return self.runtime.next_plan().to_engine_dict()
+    def next_plan(self, *, max_wait_s: float | None = None) -> dict[str, Any]:
+        return self.runtime.next_plan(max_wait_s=max_wait_s).to_engine_dict()
 
     def has_urgent_event(self) -> bool:
         return self.runtime.has_urgent_event()

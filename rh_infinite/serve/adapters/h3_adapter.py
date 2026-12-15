@@ -350,24 +350,20 @@ class H3EngineAdapter(EngineAdapter):
             sparse_sink_video_stride=self.cfg.sparse_attn.sink_video_stride,
         )
 
-    def encode_prefix(self, req: PrefixEncodeRequest) -> PrefixEncodeResponse:
-        if not self.ready:
-            raise HTTPException(status_code=503, detail="H3 Model Server still loading weights")
-
-        if self.n_gpus == 1:
-            return self._encode_prefix_1gpu(req)
-
-        if self.prefix_engine is None or self.qwen_enc is None or self.vae_dec is None:
-            raise HTTPException(status_code=503, detail="H3 multi-GPU subsystems not initialized")
-
+    def prepare_prefix_cpu(self, req: PrefixEncodeRequest) -> dict[str, Any] | None:
+        """Run CPU/Disk prefix resolution & media prep OFF the GPU worker thread so live windows never stall."""
+        if not self.ready or self.n_gpus == 1:
+            return None
+        if self.prefix_engine is None or self.qwen_enc is None:
+            return None
         try:
-            prefix_id, pre, cache_hit, dt = self.prefix_engine.encode_or_get(
+            qwen_max_len = int(getattr(getattr(self.qwen_enc, "engine", self.qwen_enc), "max_len", 6144))
+            return self.prefix_engine.prepare_cpu(
                 references=req.references,
                 width=req.width,
                 height=req.height,
-                qwen_enc=self.qwen_enc,
-                video_vae=self.vae_dec._vae,
-                audio_vae=self.vae_dec._audio_vae,
+                qwen_fill_ids=self.qwen_enc._fill_ids,
+                qwen_max_len=qwen_max_len,
                 target_t=req.target_t,
                 base_prompt=req.base_prompt,
                 cache_namespace=req.cache_namespace,
@@ -378,15 +374,19 @@ class H3EngineAdapter(EngineAdapter):
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
+    def _build_prefix_response(
+        self,
+        req: PrefixEncodeRequest,
+        prefix_id: str,
+        pre: dict[str, Any],
+        cache_hit: bool,
+        dt: float,
+    ) -> PrefixEncodeResponse:
         ncv = sum(
             int(t.shape[2]) * (int(t.shape[3]) // 2) * (int(t.shape[4]) // 2)
             for t in pre.get("condition_latents", [])
         )
         nca = sum(int(t.shape[0]) for t in pre.get("audio_condition_latents", []))
-        if not cache_hit:
-            self.qwen_enc.apply_prefix(pre)
-            self._active_qwen_prefix_id = prefix_id
-
         return PrefixEncodeResponse(
             ok=True,
             prefix_id=prefix_id,
@@ -399,6 +399,54 @@ class H3EngineAdapter(EngineAdapter):
             ref_resolutions=pre.get("ref_resolutions", []),
             seconds=dt,
         )
+
+    def encode_prefix(
+        self,
+        req: PrefixEncodeRequest,
+        *,
+        prepared: dict[str, Any] | None = None,
+    ) -> PrefixEncodeResponse:
+        if not self.ready:
+            raise HTTPException(status_code=503, detail="H3 Model Server still loading weights")
+
+        if self.n_gpus == 1:
+            return self._encode_prefix_1gpu(req)
+
+        if self.prefix_engine is None or self.qwen_enc is None or self.vae_dec is None:
+            raise HTTPException(status_code=503, detail="H3 multi-GPU subsystems not initialized")
+
+        try:
+            if prepared is not None:
+                prefix_id, pre, cache_hit, dt = self.prefix_engine.finish_gpu_encode(
+                    prepared,
+                    qwen_enc=self.qwen_enc,
+                    video_vae=self.vae_dec._vae,
+                    audio_vae=self.vae_dec._audio_vae,
+                )
+            else:
+                prefix_id, pre, cache_hit, dt = self.prefix_engine.encode_or_get(
+                    references=req.references,
+                    width=req.width,
+                    height=req.height,
+                    qwen_enc=self.qwen_enc,
+                    video_vae=self.vae_dec._vae,
+                    audio_vae=self.vae_dec._audio_vae,
+                    target_t=req.target_t,
+                    base_prompt=req.base_prompt,
+                    cache_namespace=req.cache_namespace,
+                    explicit_prefix_pt=req.explicit_prefix_pt,
+                )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+        # Only activate immediately if no live prefix is already active (avoid clobbering active live stream!)
+        if self._active_qwen_prefix_id is None:
+            self.qwen_enc.apply_prefix(pre, prefix_id=prefix_id)
+            self._active_qwen_prefix_id = prefix_id
+
+        return self._build_prefix_response(req, prefix_id, pre, cache_hit, dt)
 
     def _encode_prefix_1gpu(self, req: PrefixEncodeRequest) -> PrefixEncodeResponse:
         t0 = time.perf_counter()
@@ -622,7 +670,7 @@ class H3EngineAdapter(EngineAdapter):
             # 1. Hot-swap Qwen prefix + encode dynamic prompt
             t_q0 = time.perf_counter()
             if self._active_qwen_prefix_id != req.prefix_id:
-                self.qwen_enc.apply_prefix(pre)
+                self.qwen_enc.apply_prefix(pre, prefix_id=req.prefix_id)
                 self._active_qwen_prefix_id = req.prefix_id
             fx, q_stat = self.qwen_enc.encode(req.prompt, uses_audio_ref=req.uses_audio_ref)
             qwen_s = time.perf_counter() - t_q0

@@ -12,6 +12,7 @@ from __future__ import annotations
 import gc
 import json
 import time
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
@@ -65,8 +66,26 @@ def _apply_qwen_rope(x: torch.Tensor, c: torch.Tensor, s: torch.Tensor) -> torch
     return x * c + torch.cat((-x[..., _QWEN_HD // 2 :], x[..., : _QWEN_HD // 2]), dim=-1) * s
 
 
+def _to_pinned_cpu(t: torch.Tensor) -> torch.Tensor:
+    """Copy a GPU/CPU tensor into pinned host memory when CUDA is available (~0.3ms DMA vs ~9ms pageable)."""
+    src = t.detach()
+    if src.is_cuda:
+        buf = torch.empty(src.shape, dtype=src.dtype, pin_memory=True)
+        buf.copy_(src, non_blocking=True)
+        return buf
+    return src.contiguous()
+
+
+def _lcp_len(a: list[int], b: list[int], limit: int) -> int:
+    m = min(len(a), len(b), limit)
+    i = 0
+    while i < m and a[i] == b[i]:
+        i += 1
+    return i
+
+
 class LiveQwenTPEncoder:
-    """Co-resident 8-GPU TP8 layer-50 prefix-cached live prompt encoder (~40ms/window, hot-swappable prefix)."""
+    """Co-resident 8-GPU TP8 layer-50 prefix-cached live prompt encoder (multi-prefix + LRU pinned cache)."""
 
     def __init__(
         self,
@@ -93,8 +112,17 @@ class LiveQwenTPEncoder:
 
         self.tok = AutoTokenizer.from_pretrained(self.model_dir, local_files_only=True)
         self._fill_ids: list[int] = [self.tok.encode(" " + w, add_special_tokens=False)[-1] for w in FILL]
-        self._embed_cache: dict[tuple[str, bool], tuple[torch.Tensor, torch.Tensor, int, int]] = {}
-        self._embed_cache_max: int = 64
+        # True LRU pinned-RAM embedding cache keyed by `(prefix_key, prompt_str)` (invariant to `uses_audio_ref`)
+        self._embed_cache: OrderedDict[tuple[str, str], tuple[torch.Tensor, torch.Tensor, int, int]] = OrderedDict()
+        self._embed_cache_max: int = 512
+        # Multi-prefix GPU KV cache (keeps up to 4 hot prefixes on GPU -> 0ms switch, zero cache wipe!)
+        self._active_prefix_key: str = "enc"
+        self._prefix_gpu_lru: OrderedDict[str, bool] = OrderedDict()
+        self._prefix_gpu_max: int = 4
+        # Dynamic sub-prefix KV branches for active prefix (auto-caches silent/speech static headers!)
+        self._branch_prefixes: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        self._branch_max: int = 4
+        self._branch_seq: int = 0
 
         self.engine = QwenTP(self.model_dir, max_len=max_len, load=False)
         self.engine.BUCKETS = UNIVERSAL_BUCKETS
@@ -113,10 +141,47 @@ class LiveQwenTPEncoder:
             flush=True,
         )
 
+    def _clear_dynamic_branches(self) -> None:
+        for b in self._branch_prefixes.values():
+            self.engine.prefixes.pop(b["slot"], None)
+        self._branch_prefixes.clear()
+
+    def _register_gpu_prefix_slot(self, slot: str) -> None:
+        self._prefix_gpu_lru[slot] = True
+        self._prefix_gpu_lru.move_to_end(slot)
+        while len(self._prefix_gpu_lru) > self._prefix_gpu_max:
+            old_slot, _ = self._prefix_gpu_lru.popitem(last=False)
+            if old_slot != self._active_prefix_key:
+                self.engine.prefixes.pop(old_slot, None)
+
     @torch.inference_mode()
-    def apply_prefix(self, pre: dict[str, Any]) -> None:
+    def _import_prefix_fast(self, slot: str, ref_kv: list[tuple[torch.Tensor, torch.Tensor]], delta: int) -> None:
+        """Fast 8-slab H2D import (1 transfer per GPU rank instead of 400 per-layer copies)."""
+        from kernels.qwen_tp.qwen_tp import NG
+
+        L = min(50, len(ref_kv))
+        P = int(ref_kv[0][0].shape[2])
+        # Stack per-rank CPU slabs once: (L, P, 128) bf16
+        for r in range(NG):
+            k_slab_cpu = torch.stack([ref_kv[l][0][0, r] for l in range(L)], dim=0).to(torch.bfloat16).contiguous()
+            v_slab_cpu = torch.stack([ref_kv[l][1][0, r] for l in range(L)], dim=0).to(torch.bfloat16).contiguous()
+            with self.engine._on(r):
+                self.engine.kslab[r][:L, :P].copy_(k_slab_cpu.to(self.engine.dev[r], non_blocking=True))
+                self.engine.vslab[r][:L, :P].copy_(v_slab_cpu.to(self.engine.dev[r], non_blocking=True))
+        self.engine.sync()
+        self.engine.save_prefix(slot, P, L)
+        self.engine.prefixes[slot]["delta"] = int(delta)
+        self._register_gpu_prefix_slot(slot)
+
+    @torch.inference_mode()
+    def apply_prefix(self, pre: dict[str, Any], *, prefix_id: str | None = None) -> None:
+        pid = str(prefix_id or pre.get("prefix_id") or "enc")
+        slot = f"pfx:{pid}" if pid != "enc" else "enc"
+        changed = slot != self._active_prefix_key
+
         self.ref_ids = list(pre.get("ref_ids") or [])
-        self.ref_h50 = pre.get("ref_h50")
+        ref_h50 = pre.get("ref_h50")
+        self.ref_h50 = ref_h50.to(device=self.engine.dev[0], dtype=torch.bfloat16).contiguous() if isinstance(ref_h50, torch.Tensor) else None
         self.ref_tags = pre.get("ref_tags")
         rd = pre.get("rope_deltas", 0)
         self.rope_delta = int(rd.reshape(-1)[0]) if isinstance(rd, torch.Tensor) else int(rd)
@@ -124,16 +189,25 @@ class LiveQwenTPEncoder:
         self.offset = int(pre.get("offset", 0))
         self.condition_latents = list(pre.get("condition_latents") or [])
         self.audio_condition_latents = list(pre.get("audio_condition_latents") or [])
-        self._embed_cache.clear()
+        self._active_prefix_key = slot
+
+        if changed:
+            self._clear_dynamic_branches()
+
         ref_kv = pre.get("ref_kv")
-        if self.offset > 0 and ref_kv:
-            self.engine.import_hf_prefix("enc", ref_kv, self.ref_h50, self.rope_delta)
+        if self.offset > 0:
+            if slot in self.engine.prefixes:
+                self._register_gpu_prefix_slot(slot)
+            elif ref_kv:
+                self._import_prefix_fast(slot, ref_kv, self.rope_delta)
 
     @torch.inference_mode()
     def build_prefix_mm_multi(
         self,
         token_ids: list[int],
         mm_blocks: list[dict[str, Any]],
+        *,
+        prefix_key: str | None = None,
     ) -> tuple[torch.Tensor, list[tuple[torch.Tensor, torch.Tensor]], int]:
         from kernels.qwen_tp.qwen_tp import NG
 
@@ -146,14 +220,20 @@ class LiveQwenTPEncoder:
         hid_gpu, delta = self.engine.prefill_mm_multi(token_ids, 0, mm_blocks, num_layers=50)
         ref_h50 = hid_gpu[None].detach().cpu().contiguous()
 
+        slot = f"pfx:{prefix_key}" if (prefix_key and prefix_key != "enc") else "enc"
+        self.engine.save_prefix(slot, P, 50)
+        self.engine.prefixes[slot]["delta"] = int(delta)
+        self._register_gpu_prefix_slot(slot)
+
+        # Single slab D2H per GPU rank (8 transfers instead of 400 per-layer transfers!)
+        k_ranks = [self.engine.kslab[r][:50, :P].detach().cpu() for r in range(NG)]
+        v_ranks = [self.engine.vslab[r][:50, :P].detach().cpu() for r in range(NG)]
         ref_kv: list[tuple[torch.Tensor, torch.Tensor]] = []
         for layer_i in range(50):
-            ks = [self.engine.kslab[r][layer_i, :P].detach().cpu() for r in range(NG)]
-            vs = [self.engine.vslab[r][layer_i, :P].detach().cpu() for r in range(NG)]
-            ref_kv.append((torch.stack(ks, dim=0)[None].contiguous(), torch.stack(vs, dim=0)[None].contiguous()))
+            k_l = torch.stack([k_ranks[r][layer_i] for r in range(NG)], dim=0)[None].contiguous()
+            v_l = torch.stack([v_ranks[r][layer_i] for r in range(NG)], dim=0)[None].contiguous()
+            ref_kv.append((k_l, v_l))
 
-        self.engine.save_prefix("enc", P, 50)
-        self.engine.prefixes["enc"]["delta"] = int(delta)
         return ref_h50, ref_kv, int(delta)
 
     @torch.inference_mode()
@@ -161,8 +241,10 @@ class LiveQwenTPEncoder:
         self,
         token_ids: list[int],
         mm: dict[str, Any],
+        *,
+        prefix_key: str | None = None,
     ) -> tuple[torch.Tensor, list[tuple[torch.Tensor, torch.Tensor]], int]:
-        return self.build_prefix_mm_multi(token_ids, [mm])
+        return self.build_prefix_mm_multi(token_ids, [mm], prefix_key=prefix_key)
 
     @torch.inference_mode()
     def _load_50_layers_only(self) -> None:
@@ -269,16 +351,18 @@ class LiveQwenTPEncoder:
     @torch.inference_mode()
     def encode(self, prompt: str, *, uses_audio_ref: bool = True) -> tuple[dict[str, Any], dict[str, Any]]:
         t0 = time.perf_counter()
-        cache_key = (prompt.strip(), bool(uses_audio_ref))
+        p_norm = prompt.strip()
+        cache_key = (self._active_prefix_key, p_norm)
         cached = self._embed_cache.get(cache_key)
         if cached is not None:
+            self._embed_cache.move_to_end(cache_key)
             emb_cpu, tags_cpu, lcp, diff_n = cached
             fx = {
-                "prompt_embeds": emb_cpu.to(device=self.engine.dev[0], non_blocking=False),
+                "prompt_embeds": emb_cpu.to(device=self.engine.dev[0], non_blocking=emb_cpu.is_pinned()),
                 "text_token_tags": tags_cpu,
                 "condition_latents": self.condition_latents,
                 "audio_condition_latents": self.audio_condition_latents if uses_audio_ref else [],
-                "prompt": cache_key[0],
+                "prompt": p_norm,
             }
             dt = time.perf_counter() - t0
             return fx, {
@@ -309,22 +393,51 @@ class LiveQwenTPEncoder:
                     pad_id = self._fill_ids[0]
                     new_ids = new_ids + [pad_id] * (self.target_t - len(new_ids))
 
-            m = min(len(new_ids), len(self.ref_ids))
-            lcp = 0
-            while lcp < m and new_ids[lcp] == self.ref_ids[lcp]:
-                lcp += 1
-            lcp = min(lcp, len(new_ids) - 1)
+            max_lcp = len(new_ids) - 1
+            best_slot = self._active_prefix_key
+            best_h50 = self.ref_h50
+            lcp = _lcp_len(new_ids, self.ref_ids, max_lcp)
+            best_branch_key: str | None = None
 
-            self.engine.restore_prefix("enc", upto=lcp)
+            for b_key, br in self._branch_prefixes.items():
+                bl = _lcp_len(new_ids, br["ids"], max_lcp)
+                if bl > lcp:
+                    lcp = bl
+                    best_slot = br["slot"]
+                    best_h50 = br["h50"]
+                    best_branch_key = b_key
+
+            if best_branch_key is not None:
+                self._branch_prefixes.move_to_end(best_branch_key)
+
+            self.engine.restore_prefix(best_slot, upto=lcp)
             hid = self.engine.prefill(new_ids[lcp:], lcp, self.rope_delta, 50)
-            emb = torch.cat([self.ref_h50[:, :lcp].to(hid.device), hid[None]], dim=1).contiguous()
+            emb = torch.cat([best_h50[:, :lcp].to(hid.device, non_blocking=True), hid[None]], dim=1).contiguous()
             tags = torch.cat(
                 [self.ref_tags[: self.offset], torch.ones(len(new_ids) - self.offset, dtype=self.ref_tags.dtype)]
             )
 
-        if len(self._embed_cache) >= self._embed_cache_max:
-            self._embed_cache.pop(next(iter(self._embed_cache)))
-        self._embed_cache[cache_key] = (emb.detach().cpu(), tags, lcp, len(new_ids) - lcp)
+            # Auto-promote a dynamic KV branch when this prompt establishes a distinct header
+            # (e.g., silent vs speech branch, or recurring persona/scene prefix -> zero hardcoding!).
+            if len(new_ids) - lcp >= 64:
+                self._branch_seq += 1
+                b_slot = f"dyn:{self._active_prefix_key}:{self._branch_seq}"
+                self.engine.save_prefix(b_slot, len(new_ids), 50)
+                self._branch_prefixes[b_slot] = {
+                    "slot": b_slot,
+                    "ids": list(new_ids),
+                    "h50": emb.detach().clone(),
+                }
+                while len(self._branch_prefixes) > self._branch_max:
+                    old_k, old_b = self._branch_prefixes.popitem(last=False)
+                    self.engine.prefixes.pop(old_b["slot"], None)
+
+        emb_pin = _to_pinned_cpu(emb)
+        self._embed_cache[cache_key] = (emb_pin, tags, lcp, len(new_ids) - lcp)
+        self._embed_cache.move_to_end(cache_key)
+        while len(self._embed_cache) > self._embed_cache_max:
+            self._embed_cache.popitem(last=False)
+
         fx = {
             "prompt_embeds": emb,
             "text_token_tags": tags,
@@ -369,8 +482,14 @@ class LiveQwen4GPUEncoder:
         self.condition_latents: list[torch.Tensor] = []
         self.audio_condition_latents: list[torch.Tensor] = []
         self._prefixes: dict[str, dict[str, Any]] = {}
-        self._embed_cache: dict[tuple[str, bool], tuple[torch.Tensor, torch.Tensor, int, int]] = {}
-        self._embed_cache_max: int = 64
+        self._embed_cache: OrderedDict[tuple[str, str], tuple[torch.Tensor, torch.Tensor, int, int]] = OrderedDict()
+        self._embed_cache_max: int = 512
+        self._active_prefix_key: str = "enc"
+        self._prefix_gpu_lru: OrderedDict[str, bool] = OrderedDict()
+        self._prefix_gpu_max: int = 4
+        self._branch_prefixes: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        self._branch_max: int = 4
+        self._branch_seq: int = 0
 
         self.tok = AutoTokenizer.from_pretrained(self.model_dir, local_files_only=True)
         self._fill_ids: list[int] = [self.tok.encode(" " + w, add_special_tokens=False)[-1] for w in FILL]
@@ -521,10 +640,28 @@ class LiveQwen4GPUEncoder:
                     x = x.index_add(0, kd_c.to(dv), feat_c.to(dv))
         return x.to(device=self._layer_dev[0])
 
+    def _clear_dynamic_branches(self) -> None:
+        for b in self._branch_prefixes.values():
+            self._prefixes.pop(b["slot"], None)
+        self._branch_prefixes.clear()
+
+    def _register_gpu_prefix_slot(self, slot: str) -> None:
+        self._prefix_gpu_lru[slot] = True
+        self._prefix_gpu_lru.move_to_end(slot)
+        while len(self._prefix_gpu_lru) > self._prefix_gpu_max:
+            old_slot, _ = self._prefix_gpu_lru.popitem(last=False)
+            if old_slot != self._active_prefix_key:
+                self._prefixes.pop(old_slot, None)
+
     @torch.inference_mode()
-    def apply_prefix(self, pre: dict[str, Any]) -> None:
+    def apply_prefix(self, pre: dict[str, Any], *, prefix_id: str | None = None) -> None:
+        pid = str(prefix_id or pre.get("prefix_id") or "enc")
+        slot = f"pfx:{pid}" if pid != "enc" else "enc"
+        changed = slot != self._active_prefix_key
+
         self.ref_ids = list(pre.get("ref_ids") or [])
-        self.ref_h50 = pre.get("ref_h50")
+        ref_h50 = pre.get("ref_h50")
+        self.ref_h50 = ref_h50.to(device=self._layer_dev[0], dtype=torch.bfloat16).contiguous() if isinstance(ref_h50, torch.Tensor) else None
         self.ref_tags = pre.get("ref_tags")
         rd = pre.get("rope_deltas", 0)
         self.rope_delta = int(rd.reshape(-1)[0]) if isinstance(rd, torch.Tensor) else int(rd)
@@ -532,20 +669,27 @@ class LiveQwen4GPUEncoder:
         self.offset = int(pre.get("offset", 0))
         self.condition_latents = list(pre.get("condition_latents") or [])
         self.audio_condition_latents = list(pre.get("audio_condition_latents") or [])
-        self._embed_cache.clear()
+        self._active_prefix_key = slot
+        if changed:
+            self._clear_dynamic_branches()
+
         ref_kv = pre.get("ref_kv")
-        if self.offset > 0 and ref_kv:
-            P = int(ref_kv[0][0].shape[2])
-            ks_saved, vs_saved = [], []
-            for li, (k_t, v_t) in enumerate(ref_kv[:_QWEN_NL]):
-                dv = self._layer_dev[li]
-                kl = k_t[0].to(device=dv, dtype=torch.bfloat16)
-                vl = v_t[0].to(device=dv, dtype=torch.bfloat16)
-                self.kslab[li][:, :P].copy_(kl)
-                self.vslab[li][:, :P].copy_(vl)
-                ks_saved.append(kl.clone())
-                vs_saved.append(vl.clone())
-            self._prefixes["enc"] = {"length": P, "k": ks_saved, "v": vs_saved, "delta": self.rope_delta}
+        if self.offset > 0:
+            if slot in self._prefixes:
+                self._register_gpu_prefix_slot(slot)
+            elif ref_kv:
+                P = int(ref_kv[0][0].shape[2])
+                ks_saved, vs_saved = [], []
+                for li, (k_t, v_t) in enumerate(ref_kv[:_QWEN_NL]):
+                    dv = self._layer_dev[li]
+                    kl = k_t[0].to(device=dv, dtype=torch.bfloat16)
+                    vl = v_t[0].to(device=dv, dtype=torch.bfloat16)
+                    self.kslab[li][:, :P].copy_(kl)
+                    self.vslab[li][:, :P].copy_(vl)
+                    ks_saved.append(kl.clone())
+                    vs_saved.append(vl.clone())
+                self._prefixes[slot] = {"length": P, "k": ks_saved, "v": vs_saved, "delta": self.rope_delta}
+                self._register_gpu_prefix_slot(slot)
 
     def _restore_prefix(self, name: str, upto: int) -> None:
         p = self._prefixes[name]
@@ -559,6 +703,8 @@ class LiveQwen4GPUEncoder:
         self,
         token_ids: list[int],
         mm_blocks: list[dict[str, Any]],
+        *,
+        prefix_key: str | None = None,
     ) -> tuple[torch.Tensor, list[tuple[torch.Tensor, torch.Tensor]], int]:
         P = len(token_ids)
         if P == 0:
@@ -640,7 +786,9 @@ class LiveQwen4GPUEncoder:
             ks_saved.append(k_l)
             vs_saved.append(v_l)
             ref_kv.append((k_l[None].detach().cpu().contiguous(), v_l[None].detach().cpu().contiguous()))
-        self._prefixes["enc"] = {"length": P, "k": ks_saved, "v": vs_saved, "delta": int(cum_delta)}
+        slot = f"pfx:{prefix_key}" if (prefix_key and prefix_key != "enc") else "enc"
+        self._prefixes[slot] = {"length": P, "k": ks_saved, "v": vs_saved, "delta": int(cum_delta)}
+        self._register_gpu_prefix_slot(slot)
         return ref_h50, ref_kv, int(cum_delta)
 
     @torch.inference_mode()
@@ -648,8 +796,10 @@ class LiveQwen4GPUEncoder:
         self,
         token_ids: list[int],
         mm: dict[str, Any],
+        *,
+        prefix_key: str | None = None,
     ) -> tuple[torch.Tensor, list[tuple[torch.Tensor, torch.Tensor]], int]:
-        return self.build_prefix_mm_multi(token_ids, [mm])
+        return self.build_prefix_mm_multi(token_ids, [mm], prefix_key=prefix_key)
 
     def fit_prompt_ids(self, prompt: str) -> tuple[list[int], str]:
         want = self.target_t - self.offset
@@ -676,16 +826,18 @@ class LiveQwen4GPUEncoder:
     @torch.inference_mode()
     def encode(self, prompt: str, *, uses_audio_ref: bool = True) -> tuple[dict[str, Any], dict[str, Any]]:
         t0 = time.perf_counter()
-        cache_key = (prompt.strip(), bool(uses_audio_ref))
+        p_norm = prompt.strip()
+        cache_key = (self._active_prefix_key, p_norm)
         cached = self._embed_cache.get(cache_key)
         if cached is not None:
+            self._embed_cache.move_to_end(cache_key)
             emb_cpu, tags_cpu, lcp, diff_n = cached
             fx = {
-                "prompt_embeds": emb_cpu.to(device=self._layer_dev[0], non_blocking=False),
+                "prompt_embeds": emb_cpu.to(device=self._layer_dev[0], non_blocking=emb_cpu.is_pinned()),
                 "text_token_tags": tags_cpu,
                 "condition_latents": self.condition_latents,
                 "audio_condition_latents": self.audio_condition_latents if uses_audio_ref else [],
-                "prompt": cache_key[0],
+                "prompt": p_norm,
             }
             return fx, {
                 "seconds": round(time.perf_counter() - t0, 4),
@@ -714,26 +866,49 @@ class LiveQwen4GPUEncoder:
                 new_ids = new_ids[: self.target_t]
             elif len(new_ids) < self.target_t:
                 new_ids = new_ids + [self._fill_ids[0]] * (self.target_t - len(new_ids))
-            m = min(len(new_ids), len(self.ref_ids))
-            lcp = 0
-            while lcp < m and new_ids[lcp] == self.ref_ids[lcp]:
-                lcp += 1
-            lcp = min(lcp, len(new_ids) - 1)
-            self._restore_prefix("enc", upto=lcp)
+            max_lcp = len(new_ids) - 1
+            best_slot = self._active_prefix_key
+            best_h50 = self.ref_h50
+            lcp = _lcp_len(new_ids, self.ref_ids, max_lcp)
+            best_branch_key: str | None = None
+            for b_key, br in self._branch_prefixes.items():
+                bl = _lcp_len(new_ids, br["ids"], max_lcp)
+                if bl > lcp:
+                    lcp = bl
+                    best_slot = br["slot"]
+                    best_h50 = br["h50"]
+                    best_branch_key = b_key
+            if best_branch_key is not None:
+                self._branch_prefixes.move_to_end(best_branch_key)
+
+            self._restore_prefix(best_slot, upto=lcp)
             tail_ids = new_ids[lcp:]
             pos = torch.arange(lcp, lcp + len(tail_ids), dtype=torch.long)
             rp = (pos + self.rope_delta).clamp_min(0)
             ids_t = torch.tensor(tail_ids, dtype=torch.long, device=self._layer_dev[0])
             x = self.embed.index_select(0, ids_t)
             hid = self._run_layers(x, pos, self._cos_cpu[rp], self._sin_cpu[rp])
-            emb = torch.cat([self.ref_h50[:, :lcp].to(hid.device), hid[None]], dim=1).contiguous()
+            emb = torch.cat([best_h50[:, :lcp].to(hid.device, non_blocking=True), hid[None]], dim=1).contiguous()
             tags = torch.cat(
                 [self.ref_tags[: self.offset], torch.ones(len(new_ids) - self.offset, dtype=self.ref_tags.dtype)]
             )
+            if len(new_ids) - lcp >= 64:
+                self._branch_seq += 1
+                b_slot = f"dyn:{self._active_prefix_key}:{self._branch_seq}"
+                ks_b = [self.kslab[li][:, : len(new_ids)].clone() for li in range(_QWEN_NL)]
+                vs_b = [self.vslab[li][:, : len(new_ids)].clone() for li in range(_QWEN_NL)]
+                self._prefixes[b_slot] = {"length": len(new_ids), "k": ks_b, "v": vs_b, "delta": self.rope_delta}
+                self._branch_prefixes[b_slot] = {"slot": b_slot, "ids": list(new_ids), "h50": emb.detach().clone()}
+                while len(self._branch_prefixes) > self._branch_max:
+                    _, old_b = self._branch_prefixes.popitem(last=False)
+                    self._prefixes.pop(old_b["slot"], None)
 
-        if len(self._embed_cache) >= self._embed_cache_max:
-            self._embed_cache.pop(next(iter(self._embed_cache)))
-        self._embed_cache[cache_key] = (emb.detach().cpu(), tags, lcp, len(new_ids) - lcp)
+        emb_pin = _to_pinned_cpu(emb)
+        self._embed_cache[cache_key] = (emb_pin, tags, lcp, len(new_ids) - lcp)
+        self._embed_cache.move_to_end(cache_key)
+        while len(self._embed_cache) > self._embed_cache_max:
+            self._embed_cache.popitem(last=False)
+
         fx = {
             "prompt_embeds": emb,
             "text_token_tags": tags,

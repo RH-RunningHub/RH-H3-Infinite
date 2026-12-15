@@ -79,8 +79,10 @@ class ResidentModelServer:
         self._rgb_shm_pool: ShmRingPool | None = None
         self._wav_shm_pool: ShmRingPool | None = None
         if init_shm_pools:
-            self._rgb_shm_pool = ShmRingPool(num_slots=4, slot_bytes=400 * 1024 * 1024, prefix="h3rgb_")
-            self._wav_shm_pool = ShmRingPool(num_slots=4, slot_bytes=4 * 1024 * 1024, prefix="h3wav_")
+            # 6 pre-faulted ring slots guarantee zero overwrite for live zero-copy mmap readers
+            # (1 server write + 1 driver main + <=3 egress queue = 5 < 6).
+            self._rgb_shm_pool = ShmRingPool(num_slots=6, slot_bytes=400 * 1024 * 1024, prefix="h3rgb_")
+            self._wav_shm_pool = ShmRingPool(num_slots=6, slot_bytes=4 * 1024 * 1024, prefix="h3wav_")
 
     @property
     def ready(self) -> bool:
@@ -95,7 +97,7 @@ class ResidentModelServer:
 
     def _write_rgb_shm(self, arr: np.ndarray) -> ShmArrayRef:
         if self._rgb_shm_pool is None:
-            self._rgb_shm_pool = ShmRingPool(num_slots=4, slot_bytes=400 * 1024 * 1024, prefix="h3rgb_")
+            self._rgb_shm_pool = ShmRingPool(num_slots=6, slot_bytes=400 * 1024 * 1024, prefix="h3rgb_")
         ref = self._rgb_shm_pool.write(arr)
         if not ref.pooled:
             self._record_shm(ref.name)
@@ -103,7 +105,7 @@ class ResidentModelServer:
 
     def _write_wav_shm(self, arr: np.ndarray) -> ShmArrayRef:
         if self._wav_shm_pool is None:
-            self._wav_shm_pool = ShmRingPool(num_slots=4, slot_bytes=4 * 1024 * 1024, prefix="h3wav_")
+            self._wav_shm_pool = ShmRingPool(num_slots=6, slot_bytes=4 * 1024 * 1024, prefix="h3wav_")
         ref = self._wav_shm_pool.write(arr)
         if not ref.pooled:
             self._record_shm(ref.name)
@@ -189,7 +191,7 @@ class ResidentModelServer:
             ),
         )
 
-    def encode_prefix(self, req: PrefixEncodeRequest) -> PrefixEncodeResponse:
+    def encode_prefix(self, req: PrefixEncodeRequest, *, prepared: dict[str, Any] | None = None) -> PrefixEncodeResponse:
         if not self.ready:
             raise HTTPException(status_code=503, detail=f"Model Server ({self.adapter.engine_name}) still loading weights")
         if not self.lease.check_owner(req.owner):
@@ -199,7 +201,29 @@ class ResidentModelServer:
                 detail=f"GPU lease currently held by {st.holder!r} ({st.role}); acquire lease first",
             )
         with self._gpu_lock:
+            if prepared is not None:
+                return self.adapter.encode_prefix(req, prepared=prepared)
             return self.adapter.encode_prefix(req)
+
+    def encode_prefix_offload(self, req: PrefixEncodeRequest) -> PrefixEncodeResponse:
+        """Run CPU/Disk prefix resolution & media prep OFF the GPU thread before acquiring `_gpu_lock`."""
+        if not self.ready:
+            raise HTTPException(status_code=503, detail=f"Model Server ({self.adapter.engine_name}) still loading weights")
+        if not self.lease.check_owner(req.owner):
+            st, _ = self.lease.status()
+            raise HTTPException(
+                status_code=409,
+                detail=f"GPU lease currently held by {st.holder!r} ({st.role}); acquire lease first",
+            )
+        prep_fn = getattr(self.adapter, "prepare_prefix_cpu", None)
+        prepared = prep_fn(req) if callable(prep_fn) else None
+        if prepared is not None and prepared.get("resolved"):
+            # RAM / disk / 0-Ref cache hit: return immediately without blocking GPU thread!
+            build_fn = getattr(self.adapter, "_build_prefix_response", None)
+            if callable(build_fn):
+                dt = round(time.perf_counter() - float(prepared["t0"]), 4)
+                return build_fn(req, prepared["prefix_id"], prepared["pre"], bool(prepared["cache_hit"]), dt)
+        return self.run_on_gpu_thread(self.encode_prefix, req, prepared=prepared)
 
     def generate_window(self, req: WindowGenerateRequest) -> WindowGenerateResponse:
         if not self.ready:
@@ -219,7 +243,7 @@ class ResidentModelServer:
                 return step_i <= 1 and self._is_aborted(aid)
         with self._gpu_lock:
             try:
-                return self.adapter.generate_window(
+                resp = self.adapter.generate_window(
                     req,
                     handles=self.handles,
                     lease=self.lease,
@@ -227,6 +251,9 @@ class ResidentModelServer:
                     write_wav_shm=self._write_wav_shm,
                     abort_check=abort_fn,
                 )
+                if req.release_handle_ids and resp.ok and (not resp.aborted):
+                    self.handles.release(req.release_handle_ids)
+                return resp
             finally:
                 self._clear_abort(req.abort_id)
 
@@ -329,7 +356,7 @@ def build_model_server_app(engine: ResidentModelServer) -> FastAPI:
 
     @app.post("/v1/prefix/encode")
     def prefix_encode(req: PrefixEncodeRequest) -> JSONResponse:
-        return JSONResponse(engine.run_on_gpu_thread(engine.encode_prefix, req).model_dump())
+        return JSONResponse(engine.encode_prefix_offload(req).model_dump())
 
     @app.post("/v1/window/generate")
     def window_generate(req: WindowGenerateRequest) -> JSONResponse:

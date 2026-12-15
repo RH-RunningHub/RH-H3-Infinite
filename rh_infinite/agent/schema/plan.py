@@ -166,6 +166,33 @@ class CarryState:
 
 
 @dataclass
+class EmbodimentState:
+    """Continuous physical body/gaze/expression state persisted across adjacent broadcast windows."""
+
+    posture_en: str = "facing forward upright with relaxed shoulders"
+    gaze_en: str = "ahead"
+    facial_tone: str = "relaxed closed-lip smile"
+    recent_actions: list[str] = field(default_factory=list)
+    recent_themes: list[str] = field(default_factory=list)
+
+
+@dataclass
+class PresenceBeat:
+    """One 4.25s silent-presence storyboard beat inside a coherent multi-window `PresenceArc`."""
+
+    action_en: str
+    summary_en: str
+    start_posture_en: str
+    end_posture_en: str
+    thought: str
+    arc_theme: str = ""
+    expr_state: str = VisualExprState.CALM_PRESENCE.value
+    mood: str = "calm_warm"
+    epoch: int = 0
+    llm_s: float = 0.0
+
+
+@dataclass
 class PackedWindow:
     """One 4.25s window committed AT AIR TIME from the continuous timeline buffer."""
 
@@ -194,6 +221,9 @@ class PackedWindow:
     bundle: PerceivedBundle | None = None
     llm_s: float = 0.0
     consumed_units: int = 0
+    start_posture_en: str = ""
+    end_posture_en: str = ""
+    presence_summary_en: str = ""
 
 
 @dataclass
@@ -204,6 +234,7 @@ class VisualPostureState:
     last_visual_cue: str = ""
     ended_mid_speech: bool = False
     smile_level: float = 0.6
+    end_posture_en: str = ""
 
 
 @dataclass

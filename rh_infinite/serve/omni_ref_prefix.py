@@ -15,8 +15,10 @@ import hashlib
 import itertools
 import json
 import subprocess
+import threading
 import time
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -194,6 +196,9 @@ class OmniRefPrefixEngine:
         self.enable_disk_cache = bool(enable_disk_cache)
         self._max_ram = max(4, int(max_ram_prefixes))
         self._ram_cache: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        self._cache_lock = threading.Lock()
+        self._cpu_init_lock = threading.Lock()
+        self._save_exec = ThreadPoolExecutor(max_workers=1, thread_name_prefix="rh-pfx-disk")
 
         self._processor: Any = None
         self._vision_model: Any = None
@@ -202,56 +207,62 @@ class OmniRefPrefixEngine:
 
     def _ensure_enc_step(self) -> Any:
         if self._enc_step is None:
-            ensure_runtime_paths()
-            from diffusers.modular_pipelines.minimax_h3.encoders import MiniMaxH3Ref2VATextEncoderStep
+            with self._cpu_init_lock:
+                if self._enc_step is None:
+                    ensure_runtime_paths()
+                    from diffusers.modular_pipelines.minimax_h3.encoders import MiniMaxH3Ref2VATextEncoderStep
 
-            self._enc_step = MiniMaxH3Ref2VATextEncoderStep()
+                    self._enc_step = MiniMaxH3Ref2VATextEncoderStep()
         return self._enc_step
 
     def _ensure_processor(self) -> Any:
         if self._processor is None:
-            from transformers import AutoProcessor
+            with self._cpu_init_lock:
+                if self._processor is None:
+                    from transformers import AutoProcessor
 
-            self._processor = AutoProcessor.from_pretrained(self.te_dir, local_files_only=True)
+                    self._processor = AutoProcessor.from_pretrained(self.te_dir, local_files_only=True)
         return self._processor
 
     def _ensure_vision_tower_cpu(self) -> Any:
         """Lazy-load ONLY the lightweight 1-shard Qwen3-VL VisionTower (`model.visual.*`, ~1.2GB) on CPU RAM."""
         if self._vision_model is not None:
             return self._vision_model
+        with self._cpu_init_lock:
+            if self._vision_model is not None:
+                return self._vision_model
+            import torch
+            from safetensors import safe_open
+            from transformers.models.qwen3_vl.configuration_qwen3_vl import Qwen3VLConfig
+            from transformers.models.qwen3_vl.modeling_qwen3_vl import Qwen3VLVisionModel
 
-        import torch
-        from safetensors import safe_open
-        from transformers.models.qwen3_vl.configuration_qwen3_vl import Qwen3VLConfig
-        from transformers.models.qwen3_vl.modeling_qwen3_vl import Qwen3VLVisionModel
+            with torch.inference_mode():
+                cfg = Qwen3VLConfig.from_pretrained(self.te_dir, local_files_only=True)
+                vis_cfg = cfg.vision_config
+                vis_cfg._attn_implementation = "sdpa"
+                self._vision_merge_size = int(getattr(vis_cfg, "spatial_merge_size", 2))
 
-        with torch.inference_mode():
-            cfg = Qwen3VLConfig.from_pretrained(self.te_dir, local_files_only=True)
-            vis_cfg = cfg.vision_config
-            vis_cfg._attn_implementation = "sdpa"
-            self._vision_merge_size = int(getattr(vis_cfg, "spatial_merge_size", 2))
+                idx_path = self.te_dir / "model.safetensors.index.json"
+                if idx_path.is_file():
+                    wmap = json.loads(idx_path.read_text(encoding="utf-8"))["weight_map"]
+                    shards = sorted({wmap[k] for k in wmap if k.startswith("model.visual.")})
+                else:
+                    shards = ["model.safetensors"]
 
-            idx_path = self.te_dir / "model.safetensors.index.json"
-            if idx_path.is_file():
-                wmap = json.loads(idx_path.read_text(encoding="utf-8"))["weight_map"]
-                shards = sorted({wmap[k] for k in wmap if k.startswith("model.visual.")})
-            else:
-                shards = ["model.safetensors"]
+                state: dict[str, torch.Tensor] = {}
+                for sh in shards:
+                    with safe_open(str(self.te_dir / sh), framework="pt", device="cpu") as f:
+                        for k in f.keys():
+                            if k.startswith("model.visual."):
+                                state[k[len("model.visual.") :]] = f.get_tensor(k)
 
-            state: dict[str, torch.Tensor] = {}
-            for sh in shards:
-                with safe_open(str(self.te_dir / sh), framework="pt", device="cpu") as f:
-                    for k in f.keys():
-                        if k.startswith("model.visual."):
-                            state[k[len("model.visual.") :]] = f.get_tensor(k)
-
-            vis_model = Qwen3VLVisionModel._from_config(vis_cfg)
-            missing, _ = vis_model.load_state_dict(state, strict=False, assign=True)
-            if missing:
-                raise RuntimeError(f"VisionTower missing keys: {missing[:5]}")
-            del state
-            self._vision_model = vis_model.eval()
-            return self._vision_model
+                vis_model = Qwen3VLVisionModel._from_config(vis_cfg)
+                missing, _ = vis_model.load_state_dict(state, strict=False, assign=True)
+                if missing:
+                    raise RuntimeError(f"VisionTower missing keys: {missing[:5]}")
+                del state
+                self._vision_model = vis_model.eval()
+                return self._vision_model
 
     def compute_prefix_id(
         self,
@@ -304,187 +315,257 @@ class OmniRefPrefixEngine:
         return f"pfx_{h.hexdigest()[:20]}"
 
     def get_cached(self, prefix_id: str) -> dict[str, Any] | None:
-        hit = self._ram_cache.get(prefix_id)
-        if hit is not None:
-            self._ram_cache.move_to_end(prefix_id)
-        return hit
+        with self._cache_lock:
+            hit = self._ram_cache.get(prefix_id)
+            if hit is not None:
+                self._ram_cache.move_to_end(prefix_id)
+            return hit
 
     def _put_ram(self, prefix_id: str, pre: dict[str, Any]) -> None:
-        self._ram_cache[prefix_id] = pre
-        self._ram_cache.move_to_end(prefix_id)
-        while len(self._ram_cache) > self._max_ram:
-            self._ram_cache.popitem(last=False)
+        with self._cache_lock:
+            self._ram_cache[prefix_id] = pre
+            self._ram_cache.move_to_end(prefix_id)
+            while len(self._ram_cache) > self._max_ram:
+                self._ram_cache.popitem(last=False)
 
     def cached_count(self) -> int:
-        return len(self._ram_cache)
+        with self._cache_lock:
+            return len(self._ram_cache)
 
-    def encode_or_get(
+    def _save_disk_async(self, disk_path: Path, pre: dict[str, Any]) -> None:
+        if not self.enable_disk_cache:
+            return
+
+        def _write() -> None:
+            import torch
+
+            try:
+                tmp = disk_path.with_suffix(f".pt.tmp.{threading.get_ident()}")
+                torch.save(pre, tmp)
+                tmp.replace(disk_path)
+            except Exception:
+                pass
+
+        try:
+            self._save_exec.submit(_write)
+        except Exception:
+            pass
+
+    def prepare_cpu(
         self,
         *,
         references: list[RefSpec],
         width: int,
         height: int,
-        qwen_enc: Any,
-        video_vae: Any,
-        audio_vae: Any,
+        qwen_fill_ids: list[int],
+        qwen_max_len: int = 6144,
         target_t: int = 1536,
         base_prompt: str = "",
         cache_namespace: str = "omni",
         explicit_prefix_pt: str | None = None,
-    ) -> tuple[str, dict[str, Any], bool, float]:
-        """Resolve from RAM/disk cache or build online (`0-Ref` <2ms, `1-Ref` ~1.5s, `9+3` ~2.8s)."""
+    ) -> dict[str, Any]:
+        """Run 100% CPU/Disk prefix resolution & media prep OFF the GPU thread so live streaming never stalls!
+
+        Returns a dict with `resolved=True` (RAM/disk/explicit/0-Ref hit) OR `resolved=False`
+        carrying pre-decoded tensors + VisionTower-on-CPU ready for fast GPU execution.
+        """
         import torch
-        from diffusers.modular_pipelines.minimax_h3.encoders import encode_vae_condition
-        from rh_infinite.h3_infinite.core.encoder import (
-            ENCODE_SEED,
-            PIXEL_MEAN,
-            PIXEL_STD,
-            decode_audio_wav_32k_stereo,
+        from rh_infinite.h3_infinite.core.encoder import decode_audio_wav_32k_stereo
+
+        t0 = time.perf_counter()
+        counts = validate_9plus3_refs(references)
+        prefix_id = self.compute_prefix_id(
+            references=references,
+            width=width,
+            height=height,
+            target_t=target_t,
+            base_prompt=base_prompt,
+            cache_namespace=cache_namespace,
+            explicit_prefix_pt=explicit_prefix_pt,
         )
 
-        with torch.inference_mode():
-            t0 = time.perf_counter()
-            counts = validate_9plus3_refs(references)
+        # 1. Instant RAM LRU hit (<1 ms)
+        ram_hit = self.get_cached(prefix_id)
+        if ram_hit is not None:
+            return {"resolved": True, "prefix_id": prefix_id, "pre": ram_hit, "cache_hit": True, "t0": t0}
 
-            prefix_id = self.compute_prefix_id(
-                references=references,
-                width=width,
-                height=height,
-                target_t=target_t,
-                base_prompt=base_prompt,
-                cache_namespace=cache_namespace,
-                explicit_prefix_pt=explicit_prefix_pt,
+        # 2. Explicit prebuilt Live `.pt` prefix fast path
+        if explicit_prefix_pt and Path(explicit_prefix_pt).is_file():
+            pre = torch.load(explicit_prefix_pt, map_location="cpu", weights_only=False)
+            pre.setdefault("prefix_id", prefix_id)
+            pre.setdefault(
+                "references_meta",
+                [{"kind": "image", "has_audio": False}]
+                + ([{"kind": "audio", "has_audio": True}] if pre.get("audio_condition_latents") else []),
             )
+            pre.setdefault("counts", counts)
+            pre.setdefault("ref_resolutions", [[int(width), int(height)]])
+            self._put_ram(prefix_id, pre)
+            return {"resolved": True, "prefix_id": prefix_id, "pre": pre, "cache_hit": True, "t0": t0}
 
-            # 1. Instant RAM LRU hit (<1 ms)
-            ram_hit = self.get_cached(prefix_id)
-            if ram_hit is not None:
-                return prefix_id, ram_hit, True, round(time.perf_counter() - t0, 4)
+        # 3. Pure 0-Ref T2VA fast path (<2 ms)
+        if counts["total"] == 0:
+            eff_target_t = max(512, min(1536, ((int(target_t) + 31) // 32) * 32))
+            if target_t == 1536 and cache_namespace != "live":
+                eff_target_t = 768
+            pre = {
+                "prefix_id": prefix_id,
+                "ref_ids": [],
+                "ref_h50": torch.empty((1, 0, 5120), dtype=torch.bfloat16),
+                "ref_kv": [],
+                "rope_deltas": torch.tensor([[0]], dtype=torch.long),
+                "ref_tags": torch.empty((0,), dtype=torch.long),
+                "offset": 0,
+                "target_t": eff_target_t,
+                "width": int(width),
+                "height": int(height),
+                "condition_latents": [],
+                "audio_condition_latents": [],
+                "references_meta": [],
+                "counts": counts,
+                "ref_resolutions": [],
+            }
+            self._put_ram(prefix_id, pre)
+            return {"resolved": True, "prefix_id": prefix_id, "pre": pre, "cache_hit": False, "t0": t0}
 
-            # 2. Explicit prebuilt Live `.pt` prefix fast path
-            if explicit_prefix_pt and Path(explicit_prefix_pt).is_file():
-                pre = torch.load(explicit_prefix_pt, map_location="cpu", weights_only=False)
-                pre.setdefault(
-                    "references_meta",
-                    [{"kind": "image", "has_audio": False}]
-                    + ([{"kind": "audio", "has_audio": True}] if pre.get("audio_condition_latents") else []),
-                )
-                pre.setdefault("counts", counts)
-                pre.setdefault("ref_resolutions", [[int(width), int(height)]])
+        # 4. Content-addressed Disk cache hit (~120 ms, completely off GPU lock!)
+        disk_path = self.cache_root / f"{prefix_id}.pt"
+        if self.enable_disk_cache and disk_path.is_file():
+            try:
+                pre = torch.load(disk_path, map_location="cpu", weights_only=False)
+                pre.setdefault("prefix_id", prefix_id)
                 self._put_ram(prefix_id, pre)
-                return prefix_id, pre, True, round(time.perf_counter() - t0, 4)
+                return {"resolved": True, "prefix_id": prefix_id, "pre": pre, "cache_hit": True, "t0": t0}
+            except Exception:
+                pass
 
-            # 3. Pure 0-Ref T2VA fast path (<2 ms)
-            if counts["total"] == 0:
-                eff_target_t = max(512, min(1536, ((int(target_t) + 31) // 32) * 32))
-                if target_t == 1536 and cache_namespace != "live":
-                    eff_target_t = 768
-                pre = {
-                    "prefix_id": prefix_id,
-                    "ref_ids": [],
-                    "ref_h50": torch.empty((1, 0, 5120), dtype=torch.bfloat16),
-                    "ref_kv": [],
-                    "rope_deltas": torch.tensor([[0]], dtype=torch.long),
-                    "ref_tags": torch.empty((0,), dtype=torch.long),
-                    "offset": 0,
-                    "target_t": eff_target_t,
-                    "width": int(width),
-                    "height": int(height),
-                    "condition_latents": [],
-                    "audio_condition_latents": [],
-                    "references_meta": [],
-                    "counts": counts,
-                    "ref_resolutions": [],
-                }
-                self._put_ram(prefix_id, pre)
-                return prefix_id, pre, False, round(time.perf_counter() - t0, 4)
+        # 5. CPU Media Decode + Tokenization + VisionTower Lazy Load (all OFF GPU lock!)
+        enc_step = self._ensure_enc_step()
+        processor = self._ensure_processor()
+        tok = processor.tokenizer
+        live_exact = cache_namespace == "live"
+        res_plan = plan_ref_resolutions(references, canvas_w=width, canvas_h=height, live_exact_canvas=live_exact)
 
-            # 4. Content-addressed Disk cache hit (~120 ms)
-            disk_path = self.cache_root / f"{prefix_id}.pt"
-            if self.enable_disk_cache and disk_path.is_file():
-                try:
-                    pre = torch.load(disk_path, map_location="cpu", weights_only=False)
-                    self._put_ram(prefix_id, pre)
-                    return prefix_id, pre, True, round(time.perf_counter() - t0, 4)
-                except Exception:
-                    pass
+        norm_refs: list[Any] = []
+        refs_meta: list[dict[str, Any]] = []
+        ref_resolutions: list[list[int]] = []
 
-            # 5. Online Full 9+3 Build
-            enc_step = self._ensure_enc_step()
-            processor = self._ensure_processor()
-            tok = processor.tokenizer
-            live_exact = cache_namespace == "live"
-            res_plan = plan_ref_resolutions(references, canvas_w=width, canvas_h=height, live_exact_canvas=live_exact)
-
-            norm_refs: list[Any] = []
-            refs_meta: list[dict[str, Any]] = []
-            ref_resolutions: list[list[int]] = []
-
-            for r, res_cfg in zip(references, res_plan):
-                p = Path(r.path)
-                if not p.is_file():
-                    raise FileNotFoundError(f"Reference {r.kind} file not found: {p}")
-                if r.kind == "image":
-                    img = Image.open(p).convert("RGB")
-                    if res_cfg == (-1, -1):
-                        if img.size != (int(width), int(height)):
-                            img = img.resize((int(width), int(height)), Image.LANCZOS)
-                    else:
-                        assert res_cfg is not None
-                        img = resize_32_aspect(img, res_cfg[0], res_cfg[1])
-                    norm_refs.append(SimpleNamespace(kind="image", has_audio=False, image=img))
-                    refs_meta.append({"kind": "image", "has_audio": False, "role": r.role, "asset_id": r.asset_id})
-                    ref_resolutions.append([int(img.width), int(img.height)])
-                elif r.kind == "video":
+        for r, res_cfg in zip(references, res_plan):
+            p = Path(r.path)
+            if not p.is_file():
+                raise FileNotFoundError(f"Reference {r.kind} file not found: {p}")
+            if r.kind == "image":
+                img = Image.open(p).convert("RGB")
+                if res_cfg == (-1, -1):
+                    if img.size != (int(width), int(height)):
+                        img = img.resize((int(width), int(height)), Image.LANCZOS)
+                else:
                     assert res_cfg is not None
-                    frames = decode_video_24fps_rgb(p, target_short=res_cfg[0], max_long=res_cfg[1], max_frames=56)
-                    vid_aud = None
-                    if r.include_video_audio:
-                        vid_aud = torch.from_numpy(decode_audio_wav_32k_stereo(p, max_sec=r.max_audio_sec))
-                    norm_refs.append(
-                        SimpleNamespace(
-                            kind="video",
-                            has_audio=(vid_aud is not None),
-                            frames=frames,
-                            fps=24.0,
-                            audio=vid_aud,
-                        )
+                    img = resize_32_aspect(img, res_cfg[0], res_cfg[1])
+                norm_refs.append(SimpleNamespace(kind="image", has_audio=False, image=img))
+                refs_meta.append({"kind": "image", "has_audio": False, "role": r.role, "asset_id": r.asset_id})
+                ref_resolutions.append([int(img.width), int(img.height)])
+            elif r.kind == "video":
+                assert res_cfg is not None
+                frames = decode_video_24fps_rgb(p, target_short=res_cfg[0], max_long=res_cfg[1], max_frames=56)
+                vid_aud = None
+                if r.include_video_audio:
+                    vid_aud = torch.from_numpy(decode_audio_wav_32k_stereo(p, max_sec=r.max_audio_sec))
+                norm_refs.append(
+                    SimpleNamespace(
+                        kind="video",
+                        has_audio=(vid_aud is not None),
+                        frames=frames,
+                        fps=24.0,
+                        audio=vid_aud,
                     )
-                    refs_meta.append(
-                        {"kind": "video", "has_audio": vid_aud is not None, "role": r.role, "asset_id": r.asset_id}
-                    )
-                    ref_resolutions.append([int(frames.shape[2]), int(frames.shape[1]), int(frames.shape[0])])
-                elif r.kind == "audio":
-                    wav = torch.from_numpy(decode_audio_wav_32k_stereo(p, max_sec=r.max_audio_sec))
-                    norm_refs.append(SimpleNamespace(kind="audio", has_audio=True, audio=wav))
-                    refs_meta.append({"kind": "audio", "has_audio": True, "role": r.role, "asset_id": r.asset_id})
-                    ref_resolutions.append([int(wav.shape[-1])])
+                )
+                refs_meta.append(
+                    {"kind": "video", "has_audio": vid_aud is not None, "role": r.role, "asset_id": r.asset_id}
+                )
+                ref_resolutions.append([int(frames.shape[2]), int(frames.shape[1]), int(frames.shape[0])])
+            elif r.kind == "audio":
+                wav = torch.from_numpy(decode_audio_wav_32k_stereo(p, max_sec=r.max_audio_sec))
+                norm_refs.append(SimpleNamespace(kind="audio", has_audio=True, audio=wav))
+                refs_meta.append({"kind": "audio", "has_audio": True, "role": r.role, "asset_id": r.asset_id})
+                ref_resolutions.append([int(wav.shape[-1])])
 
-            seed_prompt = base_prompt.strip() or "A cinematic scene with natural lighting and coherent motion."
-            vis_in, img_cnts, vid_cnts, vid_ts = enc_step._gather_vision_features(processor, norm_refs, 24.0)
-            raw_prompt_ids = tok(seed_prompt, add_special_tokens=False)["input_ids"]
-            ids_full, tags_full = enc_step._build_presentation(tok, seed_prompt, norm_refs, img_cnts, vid_cnts, vid_ts)
-            offset = len(ids_full) - len(raw_prompt_ids)
+        seed_prompt = base_prompt.strip() or "A cinematic scene with natural lighting and coherent motion."
+        vis_in, img_cnts, vid_cnts, vid_ts = enc_step._gather_vision_features(processor, norm_refs, 24.0)
+        raw_prompt_ids = tok(seed_prompt, add_special_tokens=False)["input_ids"]
+        ids_full, tags_full = enc_step._build_presentation(tok, seed_prompt, norm_refs, img_cnts, vid_cnts, vid_ts)
+        offset = len(ids_full) - len(raw_prompt_ids)
 
-            min_prompt_room = 512 if cache_namespace != "live" else 256
-            need_t = offset + max(len(raw_prompt_ids), min_prompt_room)
-            eff_target_t = max(int(target_t), ((need_t + 31) // 32) * 32)
-            qwen_max_len = int(getattr(getattr(qwen_enc, "engine", qwen_enc), "max_len", 6144))
-            if eff_target_t > qwen_max_len - 32:
-                eff_target_t = ((qwen_max_len - 32) // 32) * 32
-            if eff_target_t <= offset + 32:
-                raise ValueError(f"Reference visual tokens ({offset}) exceed QwenTP max_len ({qwen_max_len})")
+        min_prompt_room = 512 if cache_namespace != "live" else 256
+        need_t = offset + max(len(raw_prompt_ids), min_prompt_room)
+        eff_target_t = max(int(target_t), ((need_t + 31) // 32) * 32)
+        if eff_target_t > qwen_max_len - 32:
+            eff_target_t = ((qwen_max_len - 32) // 32) * 32
+        if eff_target_t <= offset + 32:
+            raise ValueError(f"Reference visual tokens ({offset}) exceed QwenTP max_len ({qwen_max_len})")
 
-            want_text = eff_target_t - offset
-            fids = qwen_enc._fill_ids
-            if len(raw_prompt_ids) > want_text:
-                text_ids = raw_prompt_ids[:want_text]
-            else:
-                text_ids = raw_prompt_ids + [fids[i % len(fids)] for i in range(want_text - len(raw_prompt_ids))]
+        want_text = eff_target_t - offset
+        fids = qwen_fill_ids
+        if len(raw_prompt_ids) > want_text:
+            text_ids = raw_prompt_ids[:want_text]
+        else:
+            text_ids = raw_prompt_ids + [fids[i % len(fids)] for i in range(want_text - len(raw_prompt_ids))]
 
-            ids = ids_full[:offset] + text_ids
-            ref_tags = torch.tensor(tags_full[:offset] + [1] * len(text_ids), dtype=torch.long)
+        ids = ids_full[:offset] + text_ids
+        ref_tags = torch.tensor(tags_full[:offset] + [1] * len(text_ids), dtype=torch.long)
 
+        # Pre-load VisionTower on CPU BEFORE touching GPU lock (eliminates 2-4s first-load stall!)
+        if "pixel_values" in vis_in or "pixel_values_videos" in vis_in:
+            self._ensure_vision_tower_cpu()
+
+        return {
+            "resolved": False,
+            "prefix_id": prefix_id,
+            "t0": t0,
+            "width": int(width),
+            "height": int(height),
+            "counts": counts,
+            "norm_refs": norm_refs,
+            "refs_meta": refs_meta,
+            "ref_resolutions": ref_resolutions,
+            "vis_in": vis_in,
+            "ids": ids,
+            "ref_tags": ref_tags,
+            "offset": offset,
+            "eff_target_t": eff_target_t,
+            "disk_path": disk_path,
+            "img_pad_id": int(tok.convert_tokens_to_ids("<|image_pad|>")),
+            "vid_pad_id": int(tok.convert_tokens_to_ids("<|video_pad|>")),
+        }
+
+    def finish_gpu_encode(
+        self,
+        prep: dict[str, Any],
+        *,
+        qwen_enc: Any,
+        video_vae: Any,
+        audio_vae: Any,
+    ) -> tuple[str, dict[str, Any], bool, float]:
+        """Run ONLY the minimal GPU steps (VisionTower + Qwen prefix + VAE enc); disk save runs async."""
+        import torch
+        from diffusers.modular_pipelines.minimax_h3.encoders import encode_vae_condition
+        from rh_infinite.h3_infinite.core.encoder import ENCODE_SEED, PIXEL_MEAN, PIXEL_STD
+
+        t0 = float(prep["t0"])
+        prefix_id = str(prep["prefix_id"])
+        if prep.get("resolved"):
+            return prefix_id, prep["pre"], bool(prep["cache_hit"]), round(time.perf_counter() - t0, 4)
+
+        # Re-check RAM cache in case another request just finished it
+        ram_hit = self.get_cached(prefix_id)
+        if ram_hit is not None:
+            return prefix_id, ram_hit, True, round(time.perf_counter() - t0, 4)
+
+        vis_in = prep["vis_in"]
+        ids = prep["ids"]
+        norm_refs = prep["norm_refs"]
+
+        with torch.inference_mode():
             work_dev = _pick_freest_cuda_device()
             mm_blocks: list[dict[str, Any]] = []
             if "pixel_values" in vis_in or "pixel_values_videos" in vis_in:
@@ -521,12 +602,11 @@ class OmniRefPrefixEngine:
                                 cur += n_blk
                 finally:
                     vis_model_cpu.to("cpu")
-                    gc.collect()
                     if torch.cuda.is_available() and work_dev.startswith("cuda"):
                         torch.cuda.synchronize(work_dev)
 
-                img_pad_id = int(tok.convert_tokens_to_ids("<|image_pad|>"))
-                vid_pad_id = int(tok.convert_tokens_to_ids("<|video_pad|>"))
+                img_pad_id = prep["img_pad_id"]
+                vid_pad_id = prep["vid_pad_id"]
                 img_it = iter(img_chunks)
                 vid_it = iter(vid_chunks)
                 for key, grp in itertools.groupby(enumerate(ids), key=lambda x: x[1]):
@@ -536,7 +616,11 @@ class OmniRefPrefixEngine:
                     emb_c, ds_c, gh, gw = next(img_it) if key == img_pad_id else next(vid_it)
                     mm_blocks.append({"row": grp_l[0][0], "emb": emb_c, "ds": ds_c, "gt": 1, "gh": gh, "gw": gw})
 
-            ref_h50, ref_kv, rope_delta = qwen_enc.build_prefix_mm_multi(ids, mm_blocks)
+            # Save directly into Qwen's GPU multi-prefix slot under `prefix_id` (zero redundant CPU->GPU re-import!)
+            try:
+                ref_h50, ref_kv, rope_delta = qwen_enc.build_prefix_mm_multi(ids, mm_blocks, prefix_key=prefix_id)
+            except TypeError:
+                ref_h50, ref_kv, rope_delta = qwen_enc.build_prefix_mm_multi(ids, mm_blocks)
 
             cond_latents: list[torch.Tensor] = []
             aud_latents: list[torch.Tensor] = []
@@ -598,24 +682,51 @@ class OmniRefPrefixEngine:
                 "ref_h50": ref_h50,
                 "ref_kv": ref_kv,
                 "rope_deltas": torch.tensor([[rope_delta]], dtype=torch.long),
-                "ref_tags": ref_tags,
-                "offset": offset,
-                "target_t": eff_target_t,
-                "width": int(width),
-                "height": int(height),
+                "ref_tags": prep["ref_tags"],
+                "offset": prep["offset"],
+                "target_t": prep["eff_target_t"],
+                "width": prep["width"],
+                "height": prep["height"],
                 "condition_latents": cond_latents,
                 "audio_condition_latents": aud_latents,
-                "references_meta": refs_meta,
-                "counts": counts,
-                "ref_resolutions": ref_resolutions,
+                "references_meta": prep["refs_meta"],
+                "counts": prep["counts"],
+                "ref_resolutions": prep["ref_resolutions"],
             }
             self._put_ram(prefix_id, pre)
-            if self.enable_disk_cache:
-                try:
-                    tmp = disk_path.with_suffix(".pt.tmp")
-                    torch.save(pre, tmp)
-                    tmp.replace(disk_path)
-                except Exception:
-                    pass
-
+            self._save_disk_async(prep["disk_path"], pre)
             return prefix_id, pre, False, round(time.perf_counter() - t0, 4)
+
+    def encode_or_get(
+        self,
+        *,
+        references: list[RefSpec],
+        width: int,
+        height: int,
+        qwen_enc: Any,
+        video_vae: Any,
+        audio_vae: Any,
+        target_t: int = 1536,
+        base_prompt: str = "",
+        cache_namespace: str = "omni",
+        explicit_prefix_pt: str | None = None,
+    ) -> tuple[str, dict[str, Any], bool, float]:
+        """Resolve from RAM/disk cache or build online (`0-Ref` <2ms, `1-Ref` ~1.5s, `9+3` ~2.8s)."""
+        qwen_max_len = int(getattr(getattr(qwen_enc, "engine", qwen_enc), "max_len", 6144))
+        prep = self.prepare_cpu(
+            references=references,
+            width=width,
+            height=height,
+            qwen_fill_ids=qwen_enc._fill_ids,
+            qwen_max_len=qwen_max_len,
+            target_t=target_t,
+            base_prompt=base_prompt,
+            cache_namespace=cache_namespace,
+            explicit_prefix_pt=explicit_prefix_pt,
+        )
+        return self.finish_gpu_encode(
+            prep,
+            qwen_enc=qwen_enc,
+            video_vae=video_vae,
+            audio_vae=audio_vae,
+        )

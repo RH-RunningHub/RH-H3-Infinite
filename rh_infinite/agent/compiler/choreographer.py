@@ -85,6 +85,8 @@ class MotionChoreographer:
         self._idle_step: int = 0
         self._afterglow_step: int = 0
         self._speech_step: int = 0
+        self._cue_bag: list[str] = []
+        self._last_cue: str = ""
 
     @property
     def env_motion_clause(self) -> str:
@@ -93,6 +95,20 @@ class MotionChoreographer:
     @property
     def current_posture(self) -> str:
         return self._posture
+
+    def current_posture_desc(self, *, gender: str = "female") -> str:
+        return genderize_en(POSTURE_DESC.get(self._posture, POSTURE_DESC["centered"]), gender)
+
+    def _draw_nonrepeating_cue(self, cues: tuple[str, ...]) -> str:
+        if not self._cue_bag:
+            bag = list(cues)
+            self._rng.shuffle(bag)
+            if len(bag) > 1 and bag[-1] == self._last_cue:
+                bag[0], bag[-1] = bag[-1], bag[0]
+            self._cue_bag = bag
+        chosen = self._cue_bag.pop()
+        self._last_cue = chosen
+        return chosen
 
     def _choose_next_idle_beat(self) -> tuple[str, str, str]:
         """Choose `(prev_posture, end_posture, real_streamer_behavior)` with cross-window continuity."""
@@ -180,21 +196,23 @@ class MotionChoreographer:
         start_pose = POSTURE_DESC[prev_p]
         end_pose = POSTURE_DESC[end_p]
 
-        # Config-driven idle presence: honor `host.yaml` `motion_envelope.allowed_cues` directly when provided!
+        # Offline / cold-start fallback ONLY (when async `PresenceArcPlanner` queue is empty):
+        # Mix organic unposed human stillness/gaze shifts (~50%) with shuffled non-repeating host cues (~50%)
+        # so even without an LLM, passive presence NEVER degenerates into a rigid modulo-N loop!
         yaml_cues = tuple(c.strip().rstrip(".") for c in self.host.visual.motion_envelope.allowed_cues if c.strip())
-        if yaml_cues:
-            cue = yaml_cues[i % len(yaml_cues)]
+        if yaml_cues and (i % 2 == 1):
+            cue = self._draw_nonrepeating_cue(yaml_cues)
             cue_lc = cue[0].lower() + cue[1:] if cue else cue
             if is_short:
                 desc = (
-                    f"Starting {start_pose}, she {cue_lc} naturally at 1x speed, "
-                    f"then settles comfortably with closed lips {end_pose} as {bg}."
+                    f"Continuing from {start_pose}, she {cue_lc} naturally at 1x speed, "
+                    f"ending comfortably with closed lips {end_pose} as {bg}."
                 )
             else:
                 desc = (
-                    f"Starting {start_pose}, she blinks cleanly and {cue_lc} naturally at 1x speed. "
-                    f"Next, she eases comfortably through the beat with relaxed shoulders and natural expression. "
-                    f"Then she blinks once and settles warmly with closed lips {end_pose} as {bg}."
+                    f"Continuing from {start_pose}, she blinks cleanly and {cue_lc} naturally at 1x speed. "
+                    f"Next, her shoulders loosen comfortably as she eases out of the motion with closed lips. "
+                    f"Then she blinks once, holding {end_pose} as {bg}."
                 )
             return desc, cue_lc
 

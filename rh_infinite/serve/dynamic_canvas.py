@@ -107,6 +107,28 @@ class DynamicCanvasManager:
         from rh_infinite.h3_infinite.core.dit.live_engine_helpers import NVFP4CanvasStack
 
         use_sparse = self.resolve_sparse(sparse_mode, width, height)
+        fast_sig = (
+            *OmniRefSlotSetup.compute_layout_signature(
+                text_token_tags=text_token_tags,
+                condition_latents=condition_latents,
+                audio_condition_latents=audio_condition_latents,
+                width=width,
+                height=height,
+                latent_frames=latent_frames,
+                uses_audio_ref=uses_audio_ref,
+            ),
+            use_sparse,
+        )
+        existing = self._cache.get(fast_sig)
+        if existing is not None:
+            self._cache.move_to_end(fast_sig)
+            existing.setup.update_in_place(
+                prompt_embeds=prompt_embeds,
+                condition_latents=condition_latents,
+                audio_condition_latents=audio_condition_latents if uses_audio_ref else None,
+            )
+            return existing.setup, existing.stack, True
+
         setup = OmniRefSlotSetup(
             text_token_tags=text_token_tags,
             prompt_embeds=prompt_embeds,
@@ -124,8 +146,8 @@ class DynamicCanvasManager:
             self._cache.move_to_end(sig)
             existing.setup.update_in_place(
                 prompt_embeds=prompt_embeds,
-                condition_latents=setup.vis_lats,
-                audio_condition_latents=setup.aud_lats if uses_audio_ref else None,
+                condition_latents=condition_latents,
+                audio_condition_latents=audio_condition_latents if uses_audio_ref else None,
             )
             return existing.setup, existing.stack, True
 
