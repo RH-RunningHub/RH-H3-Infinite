@@ -67,8 +67,8 @@ visual:
     - "手里凭空端着咖啡杯/手冲壶/手机/蛋糕"
     - "观众坐在店里吧台对面或递东西给主播"
   motion_envelope:
-    allow_head_turn_deg: 10
-    allow_hand_near_face: false
+    allow_head_turn_deg: 35
+    allow_hand_near_face: true
     allowed_cues:
       - "eyes crinkle warmly with an easygoing smile"
       - "tilts his head slightly with an attentive friendly gaze"

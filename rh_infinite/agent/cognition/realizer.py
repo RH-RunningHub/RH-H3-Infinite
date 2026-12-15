@@ -202,6 +202,7 @@ class HostRealizer:
         if directive.require_vivid_reaction and rhythm not in ("expectant", "beat"):
             rhythm = "expectant"
 
+        raw_action = str(obj.get("action_en") or obj.get("visual_intent_en") or "").strip()
         max_topic_len = 24 if is_en else 10
         return UtteranceDraft(
             thought=str(obj.get("thought", "")).strip(),
@@ -210,7 +211,7 @@ class HostRealizer:
             speech=speech,
             rhythm=rhythm,
             expr_state=expr_state,
-            visual_intent_en="",
+            visual_intent_en=raw_action[:220],
             anecdote_tag=str(obj.get("anecdote_tag", "")).strip()[:16],
             viewer_fact_zh=str(obj.get("viewer_fact_zh", "")).strip()[:48],
             llm_s=llm_s,

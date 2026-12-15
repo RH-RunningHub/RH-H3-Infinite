@@ -21,7 +21,7 @@ import re
 from ..schema.host import HostPackage
 from ..schema.plan import PackedWindow
 from .choreographer import MotionChoreographer, genderize_en
-from .firewall import sanitize_spoken_zh
+from .firewall import sanitize_spoken_zh, sanitize_visual_intent
 from .posture import VisualPostureTracker
 
 
@@ -50,18 +50,31 @@ class H3PromptCompiler:
         say = sanitize_spoken_zh(win.say, language=lang)
         is_speech = win.audio_mode == "on_screen_speech" and bool(say)
 
-        # Decouple STATIC CAMERA from ALIVE SUBJECT (official base-en.txt §4.3 — NEVER freeze head/shoulders!)
+        # Decouple STATIC CAMERA from EXPRESSIVE SUBJECT (camera stays steady -> zero background warp;
+        # subject moves freely & expressively at 1x real-time speed driven by LLM `visual_intent_en` or host YAML!)
         style_lead = "" if style_prefix.lower() == "live-action" else f"{style_prefix}, "
+        subj_pron = "He" if gender == "male" else "She"
+        subj_lo = "he" if gender == "male" else "she"
         if win.is_first_window:
             shot_anchor = (
-                f"[Shot 1] {style_lead}Static close-up shot with no cut in the exact framing of <Picture 1>; "
-                "<Subject 1> moves naturally at 1x real-time speed."
+                f"[Shot 1] {style_lead}Static medium close-up shot with no cut matching <Picture 1>'s scene and lighting; "
+                "<Subject 1> moves naturally and expressively at 1x real-time speed."
             )
         else:
             shot_anchor = (
-                f"[Shot 1] {style_lead}Uninterrupted static close-up shot with fixed framing of <Picture 1> and no cut; "
-                "<Subject 1> moves naturally at 1x real-time speed."
+                f"[Shot 1] {style_lead}Uninterrupted static medium close-up shot matching <Picture 1>'s scene and lighting with no cut; "
+                "<Subject 1> moves naturally and expressively at 1x real-time speed."
             )
+
+        # Pure pass-through of LLM / event visual action (enforcing ONLY structural & YAML invariants!)
+        custom_action = sanitize_visual_intent(
+            win.visual_intent_en,
+            envelope=v.motion_envelope,
+            is_silent=(not is_speech),
+        )
+        if custom_action.lower().startswith("relaxes with lips"):
+            custom_action = ""
+        custom_action_g = genderize_en(custom_action, gender) if custom_action else ""
 
         if is_speech:
             tone = win.voice_tone_en or "warm, lively, and conversational"
@@ -76,7 +89,7 @@ class H3PromptCompiler:
             body_g = genderize_en(beats["body"], gender)
             tail_g = genderize_en(beats["tail"], gender)
             env_g = genderize_en(self.choreographer.env_motion_clause, gender)
-            summary_g = genderize_en(beats["summary_cue"], gender)
+            summary_g = custom_action_g if custom_action_g else genderize_en(beats["summary_cue"], gender)
             parts: list[str] = []
 
             # Select exact physical boundary state: FLOW_RESUME | PAUSED_ONSET | SOFT_ONSET | TURN_FLOW
@@ -99,15 +112,17 @@ class H3PromptCompiler:
             else:
                 parts.append(f"{speak_head}<d>[{lang_tag}] {say}</d>")
 
-            # Lively real-time upper-body & facial rhythm during speech
-            parts.append(f"{body_g}.")
+            # Honor LLM-planned action directly when present; fallback to neutral conversational cadence
+            if custom_action_g:
+                parts.append(f"While speaking, {subj_lo} {custom_action_g.rstrip('.')}, moving fluidly at 1x real-time pace.")
+            else:
+                parts.append(f"{body_g}.")
 
             # Duration-matched post-speech tail choreography + explicit post-speech silence guard (kills tail garble!)
             if tail_g:
                 parts.append(tail_g)
             if (not win.continues) and win.tail_s >= 0.65:
-                subj = "he" if gender == "male" else "she"
-                parts.append(f"Then {subj} closes {poss} lips silently with zero extra speech.")
+                parts.append(f"Then {subj_lo} closes {poss} lips silently with zero extra speech.")
 
             # Real-time 1.0x background visual anchor
             if env_g:
@@ -116,7 +131,7 @@ class H3PromptCompiler:
             delivery = " ".join(parts)
             prompt = (
                 f"{self.host.shared_prefix_speech()}\n"
-                f"summary:\n[reference generation + audio reference] Static close-up, no cut: <Subject 1> {summary_g}.\n\n"
+                f"summary:\n[reference generation + audio reference] Static medium close-up, no cut: <Subject 1> {summary_g}.\n\n"
                 f"retention_analysis:\n"
                 f"<Subject 1> ([Shot 1]): fully_preserved.\n"
                 f"{v.retention_env_en}\n"
@@ -131,14 +146,21 @@ class H3PromptCompiler:
             self.posture.commit(action_summary, is_speech=True, continues=win.continues)
             return prompt, action_summary, prompt_state
 
-        # State 4: PRESENCE_IDLE / PRESENCE_AFTERGLOW (Continuous cross-window human live-camera presence!)
+        # State 4: PRESENCE_IDLE / PRESENCE_AFTERGLOW (Config-driven living real-streamer presence!)
         used_afterglow = bool(win.afterglow or self.posture.prev_was_speech)
         prompt_state = "PRESENCE_AFTERGLOW" if used_afterglow else "PRESENCE_IDLE"
-        idle_desc, idle_summary = self.choreographer.next_idle_choreography(
-            afterglow=used_afterglow, mood=win.mood, window_s=self.idle_window_s
-        )
-        idle_desc_g = genderize_en(idle_desc, gender)
-        idle_summary_g = genderize_en(idle_summary, gender)
+        if custom_action_g:
+            idle_desc_g = (
+                f"{subj_pron} {custom_action_g.rstrip('.')} naturally at 1x speed, "
+                f"then settles back with closed lips and a relaxed smile as {genderize_en(self.choreographer.env_motion_clause, gender)}"
+            )
+            idle_summary_g = custom_action_g
+        else:
+            idle_desc, idle_summary = self.choreographer.next_idle_choreography(
+                afterglow=used_afterglow, mood=win.mood, window_s=self.idle_window_s
+            )
+            idle_desc_g = genderize_en(idle_desc, gender)
+            idle_summary_g = genderize_en(idle_summary, gender)
         # Silent-window speech-verb firewall: strip any accidental speaking/talking cues from `scene_desc_en`
         # so MiniMax-H3 NEVER hallucinates off-script babble during PRESENCE_IDLE!
         silent_scene_desc = re.sub(
@@ -153,10 +175,10 @@ class H3PromptCompiler:
         delivery = f"<Subject 1> does not speak and keeps {poss} lips naturally closed. {idle_desc_g}"
         prompt = (
             f"{self.host.shared_prefix_silent()}\n"
-            f"summary:\n[reference generation] Static close-up, no cut: "
-            f"<Subject 1> stays quietly on camera at 1x speed, {idle_summary_g}.\n\n"
+            f"summary:\n[reference generation] Static medium close-up, no cut: "
+            f"<Subject 1> stays naturally on camera at 1x speed, {idle_summary_g}.\n\n"
             f"retention_analysis:\n"
-            f"<Subject 1> ([Shot 1]): fully_preserved - identity, framing, outfit.\n"
+            f"<Subject 1> ([Shot 1]): fully_preserved - identity, outfit, scene.\n"
             f"{v.retention_env_en}\n\n"
             f"detailed_description:\n"
             f"{style_prefix}, {silent_scene_desc}\n"

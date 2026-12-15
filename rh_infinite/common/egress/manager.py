@@ -73,17 +73,29 @@ class EgressManager:
         self._audio_xfade_n = max(64, int(round(self.audio_sr_in * (xfade_ms / 1000.0))))
 
         self.audio_polish = audio_polish or LiveAudioBedPolish(sr=self.audio_sr_in, bed_db=-56.0, floor_db=-70.0)
-        # Uses native OpenMP C++17 `libh3_deflicker_cpu.so` (~150ms/window on CPU, 0.000ms GPU contention, 0MB VRAM!)
+        # Crisp zero-ghosting OpenMP C++17 `libh3_deflicker_cpu.so`:
+        # Restores Dec-11 crisp alpha (0.45 / 0.28) and tight motion release (tau 2.5..7.5, bilat 3.5)
+        # so expressive unlocked hand/head motion stays razor-sharp with zero trailing/blur!
         self.deflicker = Causal17fDeflicker(
             damping=0.90,
             decay=0.92,
             active_mods=(0, 1, 2),
             spatial_stabilize=True,
+            alpha_static=0.45,
+            alpha_keyframe=0.28,
+            tau_lo=2.5,
+            tau_hi=7.5,
+            impulse_protect_lo=6.0,
+            impulse_protect_hi=14.0,
+            enable_2f_impulse=False,
+            bilat_sigma_r=3.5,
+            bilat_coh_lo=2.0,
+            bilat_coh_hi=5.5,
             device="cpu",
         )
         self._prev_audio_tail: Any = None
 
-        self.hub = FMP4HubServer(resolve_hub_sock_path(self.out_dir), max_cached_frags=3)
+        self.hub = FMP4HubServer(resolve_hub_sock_path(self.out_dir), max_cached_frags=6)
         self._enc_lock = threading.Lock()
         self._sinks_lock = threading.Lock()
         self._sinks: dict[str, BaseEgressSink] = {}
@@ -148,8 +160,9 @@ class EgressManager:
                 v_args += ["-maxrate", f"{ec.maxrate_kbps}k", "-bufsize", f"{buf_k}k"]
             v_args += [
                 "-spatial-aq", "1", "-aq-strength", str(ec.aq_strength),
-                "-rc-lookahead", str(ec.rc_lookahead),
             ]
+            if ec.rc_lookahead > 0:
+                v_args += ["-rc-lookahead", str(ec.rc_lookahead)]
             if ec.temporal_aq:
                 v_args += ["-temporal-aq", "1"]
             v_args += [

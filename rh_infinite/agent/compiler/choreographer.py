@@ -180,6 +180,24 @@ class MotionChoreographer:
         start_pose = POSTURE_DESC[prev_p]
         end_pose = POSTURE_DESC[end_p]
 
+        # Config-driven idle presence: honor `host.yaml` `motion_envelope.allowed_cues` directly when provided!
+        yaml_cues = tuple(c.strip().rstrip(".") for c in self.host.visual.motion_envelope.allowed_cues if c.strip())
+        if yaml_cues:
+            cue = yaml_cues[i % len(yaml_cues)]
+            cue_lc = cue[0].lower() + cue[1:] if cue else cue
+            if is_short:
+                desc = (
+                    f"Starting {start_pose}, she {cue_lc} naturally at 1x speed, "
+                    f"then settles comfortably with closed lips {end_pose} as {bg}."
+                )
+            else:
+                desc = (
+                    f"Starting {start_pose}, she blinks cleanly and {cue_lc} naturally at 1x speed. "
+                    f"Next, she eases comfortably through the beat with relaxed shoulders and natural expression. "
+                    f"Then she blinks once and settles warmly with closed lips {end_pose} as {bg}."
+                )
+            return desc, cue_lc
+
         if is_short:
             # 2 ordinary visible micro-transitions (~1.1-1.4s each -> crisp 1.0x speed on 2.1-2.8s short idle windows!)
             short_variants = (

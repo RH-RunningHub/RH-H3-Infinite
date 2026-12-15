@@ -62,8 +62,8 @@ visual:
     - "Outdoor beach, rainy street, or coffee shop"
     - "Holding a mug, phone, or handheld microphone in frame"
   motion_envelope:
-    allow_head_turn_deg: 10
-    allow_hand_near_face: false
+    allow_head_turn_deg: 35
+    allow_hand_near_face: true
     allowed_cues:
       - "eyes crinkle with a warm confident smile"
       - "tilts his head subtly with an engaged conversational expression"

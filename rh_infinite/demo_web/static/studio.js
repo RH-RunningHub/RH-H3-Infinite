@@ -398,10 +398,10 @@
           if (!startedPlayback && sb.buffered.length > 0) {
             const bStart = sb.buffered.start(0);
             const bEnd = sb.buffered.end(sb.buffered.length - 1);
-            if (bEnd - bStart >= 0.4) {
+            if (bEnd - bStart >= 1.1) {
               startedPlayback = true;
-              // Start with up to ~2.2s cushion inside the initial cached GOPs -> ZERO startup stutter!
-              video.currentTime = Math.max(bStart + 0.02, bEnd - Math.min(2.2, Math.max(0.4, bEnd - bStart - 0.05)));
+              // Start with up to ~2.8s cushion inside the initial cached 1s GOPs -> ZERO startup stutter!
+              video.currentTime = Math.max(bStart + 0.02, bEnd - Math.min(2.8, Math.max(0.8, bEnd - bStart - 0.15)));
               video.playbackRate = 1.0;
               video.play().catch(() => {});
             }
@@ -410,8 +410,8 @@
         });
 
         // Sawtooth-aware gentle live-edge governor + stall watchdog:
-        // The engine emits discrete 4.25s windows every ~4.18s, so a healthy buffer naturally
-        // swings from ~0.4s up to ~5.5s. NEVER hard-seek on normal 4.25s chunks!
+        // The engine emits discrete 4.25s windows as four 1.0s GOP fragments, so a healthy buffer
+        // naturally swings from ~0.8s up to ~5.8s. Keep playbackRate=1.0 across the normal zone!
         state.fmp4GovernorTimer = setInterval(() => {
           if (state.liveHidden) return;
           if (!video.buffered || video.buffered.length === 0) return;
@@ -424,16 +424,16 @@
           const wDur = state.windowDurS || 4.25;
           $('liveLagLabel').textContent = `${ahead.toFixed(2)}s`;
           $('hudMargin').textContent = `fMP4 · ${ahead.toFixed(2)}s`;
-          $('hudMargin').style.color = (ahead >= 0.35 && ahead <= wDur + 2.2) ? '#34d399' : '#fbbf24';
+          $('hudMargin').style.color = (ahead >= 0.45 && ahead <= wDur + 3.2) ? '#34d399' : '#fbbf24';
 
-          if (ahead > wDur + 4.5) {
+          if (ahead > wDur + 6.0) {
             // Only hard-seek if truly fallen far behind (e.g., backgrounded tab)
-            video.currentTime = Math.max(video.currentTime, bEnd - 1.5);
+            video.currentTime = Math.max(video.currentTime, bEnd - 2.2);
             video.playbackRate = 1.0;
-          } else if (ahead > wDur + 2.0) {
-            video.playbackRate = 1.06;
-          } else if (ahead < 0.35 && !video.paused) {
-            video.playbackRate = 0.94;
+          } else if (ahead > wDur + 2.8) {
+            video.playbackRate = 1.04;
+          } else if (ahead < 0.60 && !video.paused) {
+            video.playbackRate = 0.96;
           } else if (video.playbackRate !== 1.0) {
             video.playbackRate = 1.0;
           }

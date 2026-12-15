@@ -30,7 +30,7 @@ engine:
   idle_latent_frames: 37
   num_windows: 0              # 0 = infinite live broadcast
   pace_realtime: true
-  lead_s: 0.65
+  lead_s: 1.40
   idle_abort: true
   seed: 88000
 
@@ -61,16 +61,16 @@ agent:
 
 encoder:
   video_codec: "h264_nvenc"
-  gpu_index: 0                # Dedicated NVENC hardware encoder GPU index
+  gpu_index: 2                # Dedicated NVENC GPU (off GPU 0 to eliminate TP0/Qwen/IPC contention)
   preset: "p4"
-  tune: "hq"
-  cq: 13
-  maxrate_kbps: 0             # 0 = unconstrained VBR
-  bufsize_kbps: 0
-  gop_frames: 48              # Standard 2.0s broadcast IDR cadence @ 24fps
-  rc_lookahead: 8
-  temporal_aq: true
-  aq_strength: 6
+  tune: "ll"                  # Low-latency NVENC (eliminates 8-frame lookahead stall)
+  cq: 18
+  maxrate_kbps: 6500          # Smooth 5-6.5 Mbps broadcast VBV cap (prevents MSE buffer spikes)
+  bufsize_kbps: 9000
+  gop_frames: 24              # Crisp 1.0s IDR cadence @ 24fps (4 smooth fragments per 4.25s window)
+  rc_lookahead: 0
+  temporal_aq: false
+  aq_strength: 4
   audio_bitrate: "192k"
   deband: false
 

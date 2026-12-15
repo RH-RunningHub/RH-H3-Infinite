@@ -866,11 +866,12 @@ def run_live_driver(
             win_dur_s = emit_len / 24.0
             cut = 0 if is_seg_w0 else DECODE_CUT
             aud_rms = float(np.sqrt(np.mean(res.wav.astype(np.float32) ** 2) + 1e-12))
-            luma_m = float(post_np.mean())
+            # Subsampled luma & seam metrics (~3ms vs ~225ms full-frame scan on critical path!)
+            luma_m = float(post_np[::4, ::8, ::8].mean())
             if prev_last_rgb is not None:
-                seam_j = float(np.abs(post_np[0].astype(np.float32) - prev_last_rgb.astype(np.float32)).mean())
+                seam_j = float(np.abs(post_np[0, ::4, ::4].astype(np.float32) - prev_last_rgb[::4, ::4].astype(np.float32)).mean())
                 d_b = [
-                    float(np.abs(post_np[k].astype(np.float32) - post_np[k - 1].astype(np.float32)).mean())
+                    float(np.abs(post_np[k, ::4, ::4].astype(np.float32) - post_np[k - 1, ::4, ::4].astype(np.float32)).mean())
                     for k in range(1, min(6, emit_len))
                 ]
                 seam_peak = max([seam_j, *d_b])

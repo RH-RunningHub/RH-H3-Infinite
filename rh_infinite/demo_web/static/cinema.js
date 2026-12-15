@@ -247,7 +247,11 @@
         const maxV = d.vram_allocated_gb && d.vram_allocated_gb.length ? Math.max(...d.vram_allocated_gb).toFixed(1) : '-';
         const ng = d.n_gpus ? `${d.n_gpus}-GPU` : activeTopology;
         activeTopology = ng;
-        if ($('topologyBadge')) $('topologyBadge').textContent = `${ng}${d.topology ? ' · ' + d.topology : ''}`;
+        const topoEl = $('topologyBadge');
+        if (topoEl) {
+          if (topoEl.textContent !== ng) topoEl.textContent = ng;
+          if (d.topology) topoEl.title = `${ng} · ${d.topology}`;
+        }
         badge.textContent = `🟢 ${d.engine || 'h3'} ${ng} ${maxV}G · ${holder}`;
         badge.className = 'meta-chip ms-ready';
       } else if (d.reachable) {

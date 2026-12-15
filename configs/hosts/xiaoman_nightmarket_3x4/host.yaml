@@ -66,8 +66,8 @@ visual:
     - "观众站在自己身边一起走路坐下"
     - "手里凭空拿着杯子/烤串/铁锅/手机"
   motion_envelope:
-    allow_head_turn_deg: 14
-    allow_hand_near_face: false
+    allow_head_turn_deg: 35
+    allow_hand_near_face: true
     allowed_cues:
       - "eyes brighten with an easy warm smile"
       - "tilts her head lightly with playful curiosity"

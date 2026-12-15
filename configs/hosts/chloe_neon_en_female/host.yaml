@@ -69,14 +69,16 @@ visual:
     - "Holding an umbrella, coffee cup, phone, or food in frame"
     - "Pretending the viewer is physically walking beside her on the sidewalk"
   motion_envelope:
-    allow_head_turn_deg: 10
-    allow_hand_near_face: false
+    allow_head_turn_deg: 35
+    allow_hand_near_face: true
+    style_guidance: "Stay expressive, spontaneous, and relaxed on camera with natural upper-body movement, hand gestures, glances at the neon street, and lively reactions matching chat or any viewer pose request; never look stiff, never invent off-screen props, never cover mouth while speaking."
     allowed_cues:
-      - "eyes sparkle warmly with a bright playful smile"
-      - "tilts her head lightly with curious expressive hazel eyes"
-      - "lifts her eyebrows with a quick amused grin"
-      - "gives a relaxed natural nod toward the lens"
-      - "smiles candidly under the soft neon street glow"
+      - "raises one hand in a lively friendly wave under the cyan and magenta neon glow"
+      - "casually tucks a loose strand of wavy chestnut hair behind her ear with an amused smile"
+      - "leans slightly forward closer with curious sparkling hazel eyes and a cheeky grin"
+      - "turns her head smoothly to glance over her shoulder at the rainy neon street then beams back"
+      - "sways her shoulders lightly to an upbeat city rhythm with a relaxed playful smile"
+      - "gives a lighthearted shoulder shrug with open palms and lifted brows"
 
 vocal:
   ref_audio_path: "examples/assets/chloe_en.wav"

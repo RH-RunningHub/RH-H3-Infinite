@@ -350,6 +350,7 @@ def sample_omni_window(
     history_video_pub: Any = None,
     history_audio_raw: Any = None,
     abort_check_fn: Callable[[int], bool] | None = None,
+    return_on_gpu: bool = False,
 ) -> tuple[dict[str, Any] | None, float]:
     """Run NVFP4-RHT16 + DeCo-FP8 denoising for ANY 0-Ref / 1-Ref / 9+3 window."""
     deps = setup._deps
@@ -382,31 +383,34 @@ def sample_omni_window(
         a_sigmas = AUDIO_SIGMAS if nfe == 4 else shifted_sigmas(AUDIO_SHIFT, knots)
         anchor_rows = setup.make_anchor_rows()
 
-        gen = torch.Generator(device="cpu").manual_seed(int(seed))
-        v_noise = torch.randn((1, 24, setup.T, setup.lh, setup.lw), generator=gen, dtype=torch.float32)
-        target_v = patchify(v_noise, setup.patch).to(0).contiguous()
-        target_a = torch.randn((setup.AT * 2, 32), generator=gen, dtype=torch.float32).to(0).contiguous()
+        gen = torch.Generator(device="cuda:0").manual_seed(int(seed))
+        v_noise = torch.randn((1, 24, setup.T, setup.lh, setup.lw), generator=gen, dtype=torch.float32, device="cuda:0")
+        target_v = patchify(v_noise, setup.patch).contiguous()
+        target_a = torch.randn((setup.AT * 2, 32), generator=gen, dtype=torch.float32, device="cuda:0").contiguous()
 
         if with_hist:
             if history_video_dit is None or history_video_pub is None or history_audio_raw is None:
                 raise ValueError("with_hist=True requires history_video_dit, history_video_pub, and history_audio_raw")
-            clean_v_dit = patchify(history_video_dit.float().contiguous(), setup.patch).to(0)
-            clean_v_pub = patchify(history_video_pub.float().contiguous(), setup.patch).to(0)
+            clean_v_dit = patchify(history_video_dit.to(device=0, dtype=torch.float32).contiguous(), setup.patch)
+            clean_v_pub = patchify(history_video_pub.to(device=0, dtype=torch.float32).contiguous(), setup.patch)
             prev_at = int(history_audio_raw.shape[2])
             prev_sel = torch.cat(
                 (torch.arange(prev_at - HISTORY_AUDIO, prev_at), torch.arange(2 * prev_at - HISTORY_AUDIO, 2 * prev_at))
-            )
-            clean_a_pub = (
-                history_audio_raw.permute(0, 2, 1).reshape(-1, 32).float().index_select(0, prev_sel).contiguous().to(0)
-            )
-            g_eps = torch.Generator(device="cpu").manual_seed(int(seed) + 999)
-            eps_v = normalize_history_epsilon(
-                torch.randn(clean_v_dit.shape, generator=g_eps, dtype=torch.float32), HISTORY_VIDEO, setup.lh, setup.lw
             ).to(0)
-            eps_a = torch.randn(clean_a_pub.shape, generator=g_eps, dtype=torch.float32).to(0)
+            clean_a_pub = (
+                history_audio_raw.to(device=0, dtype=torch.float32).permute(0, 2, 1).reshape(-1, 32).index_select(0, prev_sel).contiguous()
+            )
+            g_eps = torch.Generator(device="cuda:0").manual_seed(int(seed) + 999)
+            eps_v = normalize_history_epsilon(
+                torch.randn(clean_v_dit.shape, generator=g_eps, dtype=torch.float32, device="cuda:0"),
+                HISTORY_VIDEO,
+                setup.lh,
+                setup.lw,
+            )
+            eps_a = torch.randn(clean_a_pub.shape, generator=g_eps, dtype=torch.float32, device="cuda:0")
             fixed_a = ((1.0 - HSIG) * clean_a_pub + HSIG * eps_a).to(target_a.dtype)
 
-        gen_rn = torch.Generator(device="cpu").manual_seed(int(seed) + 777)
+        gen_rn = torch.Generator(device="cuda:0").manual_seed(int(seed) + 777)
         fixed = {k: setup.meta[k] for k in ("position_ids", "token_tags", "video_indices", "audio_indices", "text_indices")}
 
         sync_all_gpus()
@@ -437,8 +441,8 @@ def sample_omni_window(
             _, clean_v = euler(latents[setup.ncv :], vv[0, setup.ncv :].float(), vs, vn)
             _, clean_a = euler(audio_latents[setup.nca :], av[0, setup.nca :].float(), as_, an)
             if vn > 0.0:
-                ev = torch.randn(clean_v.shape, generator=gen_rn, dtype=torch.float32).to(0)
-                ea = torch.randn(clean_a.shape, generator=gen_rn, dtype=torch.float32).to(0)
+                ev = torch.randn(clean_v.shape, generator=gen_rn, dtype=torch.float32, device="cuda:0")
+                ea = torch.randn(clean_a.shape, generator=gen_rn, dtype=torch.float32, device="cuda:0")
                 target_v = ((1.0 - vn) * clean_v.float() + vn * ev).to(target_v.dtype).contiguous()
                 target_a = ((1.0 - an) * clean_a.float() + an * ea).to(target_a.dtype).contiguous()
                 if abort_check_fn is not None and abort_check_fn(i):
@@ -458,4 +462,6 @@ def sample_omni_window(
         lat_final = torch.cat([anchor_rows, target_v], dim=0).contiguous() if setup.ncv > 0 else target_v
         aud_final = torch.cat([setup.vr, target_a], dim=0).contiguous() if setup.nca > 0 else target_a
         state = unpack(lat_final, aud_final, setup.T, setup.lh, setup.lw, setup.ncv, setup.nca)
+        if return_on_gpu:
+            return {k: v.detach().contiguous() for k, v in state.items()}, dit_s
         return {k: v.detach().cpu().contiguous() for k, v in state.items()}, dit_s

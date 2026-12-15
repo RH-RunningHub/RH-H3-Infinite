@@ -66,8 +66,8 @@ visual:
     - "Outdoor beach, rainy street, or dark cafe"
     - "Holding a wrench, mug, controller, or 3D print in hand inside frame"
   motion_envelope:
-    allow_head_turn_deg: 10
-    allow_hand_near_face: false
+    allow_head_turn_deg: 35
+    allow_hand_near_face: true
     allowed_cues:
       - "expressive 3D animated eyes crinkle happily with a bright grin"
       - "tilts his head curiously with lifted eyebrows and an upbeat smile"

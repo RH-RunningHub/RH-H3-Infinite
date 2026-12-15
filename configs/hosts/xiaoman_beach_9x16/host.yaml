@@ -77,14 +77,16 @@ visual:
     - "观众站在自己旁边的沙滩上"
     - "手里凭空拿着杯子/奶茶/手机/食物"
   motion_envelope:
-    allow_head_turn_deg: 10
-    allow_hand_near_face: false
+    allow_head_turn_deg: 35
+    allow_hand_near_face: true
+    style_guidance: "表现自然鲜活、肢体舒展，可自由搭配符合语境的上半身姿态、手势、转身看景与表情动作，并积极响应观众的动作互动请求；避免死板站桩，不凭空变出画面外道具，说话时不捂嘴。"
     allowed_cues:
-      - "eyes crinkle happily with a bright sunlit smile"
-      - "tilts her head lightly with warm curious eyes"
-      - "raises her eyebrows playfully with a light grin"
-      - "gives a soft natural nod while looking straight forward"
-      - "smiles brightly as the sea breeze gently lifts strands of her hair"
+      - "raises one hand in a lively friendly wave with a bright sunlit smile"
+      - "casually tucks a loose strand of pastel-pink hair behind her ear while tilting her head"
+      - "leans slightly forward with curious bright eyes and a playful closed-lip grin"
+      - "turns her head gracefully to glance over her shoulder at the sunny ocean then beams back"
+      - "sways her shoulders lightly in a relaxed upbeat rhythm with crinkled amused eyes"
+      - "rests her chin lightly against one hand with a cheeky tilted smile"
 
 vocal:
   ref_audio_path: "examples/assets/xiaoman_zh.wav"

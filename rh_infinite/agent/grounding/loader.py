@@ -158,8 +158,9 @@ def load_host_package(spec: str | Path = "beach") -> HostPackage:
     v = raw["visual"]
     me_raw = v.get("motion_envelope", {})
     motion_env = MotionEnvelope(
-        allow_head_turn_deg=int(me_raw.get("allow_head_turn_deg", 12)),
-        allow_hand_near_face=bool(me_raw.get("allow_hand_near_face", False)),
+        allow_head_turn_deg=int(me_raw.get("allow_head_turn_deg", 35)),
+        allow_hand_near_face=bool(me_raw.get("allow_hand_near_face", True)),
+        style_guidance=str(me_raw.get("style_guidance", "")).strip(),
         allowed_cues=tuple(str(x) for x in me_raw.get("allowed_cues", ())),
         forbidden_patterns=tuple(str(x) for x in me_raw.get("forbidden_patterns", ())),
     )

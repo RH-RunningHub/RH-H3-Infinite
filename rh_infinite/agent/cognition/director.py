@@ -140,6 +140,7 @@ class ShowDirector:
                         sec_hint = f"; if it flows naturally, give a quick nod to {'; '.join(sec_parts)}"
                 goal = (
                     f"[LIVE CHAT REACTION] {nick_hint}{sec_hint}. "
+                    "Respond organically in both speech and `action_en` (honoring any expression or physical action the viewer asks for). "
                     "Match reply depth organically to the topic: 12-22 words for a light greeting/question, "
                     "or 28-60 crisp conversational English words for a deeper story or emotional topic. "
                     "Stay strictly grounded in your real scene and never invent off-screen props."
@@ -158,7 +159,7 @@ class ShowDirector:
                 goal = (
                     f"【公屏话题真实反应】{nick_hint}，第一句话前 8-12 字直接正面回应对方{sec_hint}。"
                     "回复长度完全由这个话题本身决定——简单小问题 1-2 句轻巧答完即可；有聊头、有情绪共鸣的话题就敞开心扉一次性连贯展开讲透（可 45-130 字），"
-                    "保持逻辑自洽，讲完自然留白等大家接话，绝不为了凑时长跑题或编造画面外动作。"
+                    "在 `action_en` 中自然配合生动肢体与表情动作（若观众有动作互动请求直接响应），绝不为了凑时长跑题或编造画面外道具。"
                 )
             return TurnDirective(
                 state=BroadcastState.DANMAKU_REPLY,

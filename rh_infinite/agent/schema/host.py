@@ -15,17 +15,12 @@ from typing import Any
 
 @dataclass(frozen=True)
 class MotionEnvelope:
-    """Framing-derived physical micro-expression limits preventing close-up seam jumps & mouth occlusion."""
+    """Config-driven physical expression envelope loaded from `host.yaml` (zero hardcoded gesture menus)."""
 
-    allow_head_turn_deg: int = 12
-    allow_hand_near_face: bool = False
-    allowed_cues: tuple[str, ...] = (
-        "bright eye crinkles",
-        "relaxed warm smile",
-        "subtle head tilt",
-        "light eyebrow lift",
-        "gentle affirmative nod",
-    )
+    allow_head_turn_deg: int = 35
+    allow_hand_near_face: bool = True
+    style_guidance: str = ""
+    allowed_cues: tuple[str, ...] = ()
     forbidden_patterns: tuple[str, ...] = ()
 
 

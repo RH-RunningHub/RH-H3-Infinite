@@ -27,16 +27,9 @@ VISUAL_UI_LEAKAGE: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\b(4\.25s|window|clip|segment|frame|1x\s+speed|real-?time\s+speed)\b", re.I), ""),
 ]
 
-# Foreground prop, mouth-occlusion, and extreme close-up pose-jump blockers (Track A ONLY!)
-VISUAL_INTRUDER_RE = re.compile(
-    r"\b(vendor|chef|boss|man\s+beside|wok|iron\s+pan|frying\s+pan|table|chair|menu|sit\s+down|sits?\s+down|seated|"
-    r"cup|mug|glass|straw|bottle|drink(ing)?|sips?|sipping|tapping\s+the|skewer|plate|bowl|box|bag|phone|"
-    r"imaginary|covers?\s+(her\s+)?mouth|hand\s+over\s+(her\s+)?mouth|clapping|claps?\s+(her\s+)?hands?|"
-    r"looks?\s+(way\s+)?down|looking\s+down|gazes?\s+down|glances?\s+(down|sideways|away)|looks?\s+up\s+at|"
-    r"tilts?\s+head\s+back|turns?\s+(her\s+head\s+)?away|scans?\s+around|shaking\s+(her\s+)?head|shakes?\s+(her\s+)?head|"
-    r"mimicking|gesturing|touching|brushing|straps?|pulling\s+up|adjusts?\s+(her\s+)?(top|strap|sleeve|clothes)|"
-    r"bursts?\s+into|mock\s+(horror|shock)|"
-    r"leans?\s+against\s+a\s+pillar|crosses?\s+her\s+arms|hands?\s+on\s+her\s+hips?)\b",
+# Lip-sync physical guard ONLY during active speech (never blocks free hand/body expression!)
+SPEECH_MOUTH_OCCLUSION_RE = re.compile(
+    r"\b(covers?\s+(her|his|their)\s+mouth|hand\s+over\s+(her|his|their)\s+mouth)\b",
     re.I,
 )
 
@@ -50,27 +43,29 @@ def sanitize_visual_intent(
     envelope: MotionEnvelope | None = None,
     is_silent: bool = False,
 ) -> str:
-    """Clean an English micro-expression for H3 visual rendering (zero UI/prop/pose-jump risk)."""
+    """Clean an English visual action for H3 rendering (enforces ONLY structural invariants & YAML policy)."""
     s = (expr or "").strip().replace('"', "'")
     if re.search(r"[\u4e00-\u9fff]", s):
         s = ""
     for pat, repl in VISUAL_UI_LEAKAGE:
         s = pat.sub(repl, s)
-    if VISUAL_INTRUDER_RE.search(s):
-        s = ""
+    if (not is_silent) and SPEECH_MOUTH_OCCLUSION_RE.search(s):
+        s = SPEECH_MOUTH_OCCLUSION_RE.sub("", s)
     if envelope is not None:
-        if not envelope.allow_hand_near_face and re.search(r"\b(hand|fingers|touches?\s+(her\s+)?face|temple|cheek|mouth)\b", s, re.I):
+        if not envelope.allow_hand_near_face and re.search(
+            r"\b(hand|fingers|touches?\s+(her|his)\s+face|temple|cheek|mouth)\b", s, re.I
+        ):
             s = ""
         for pat_s in envelope.forbidden_patterns:
             if pat_s and re.search(pat_s, s, re.I):
                 s = ""
     s = re.sub(r"\s{2,}", " ", s).strip(" .,;")
     words = s.split()
-    if len(words) > 15:
-        s = " ".join(words[:15])
-    s = re.sub(r"^(<Subject\s*1>|she)\s+", "", s, flags=re.I).strip()
+    if len(words) > 30:
+        s = " ".join(words[:30])
+    s = re.sub(r"^(<Subject\s*1>|she|he)\s+", "", s, flags=re.I).strip()
     if is_silent and not s:
-        s = "relaxes with her lips gently closed in a warm natural smile"
+        s = "relaxes with lips gently closed in a warm natural smile"
     return s
 
 

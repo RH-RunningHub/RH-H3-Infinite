@@ -77,6 +77,30 @@ body {
   background: var(--surface-2);
   border: 1px solid var(--border);
   color: #cbd5e1;
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+#topologyBadge {
+  min-width: 58px;
+  text-align: center;
+}
+#bitrateBadge {
+  min-width: 82px;
+  text-align: center;
+}
+#viewerCountBadge {
+  min-width: 72px;
+  text-align: center;
+}
+#msStatusBadge {
+  min-width: 158px;
+  text-align: center;
+}
+.hud-card b,
+#liveLagLabel,
+#stageRtfPill {
+  font-variant-numeric: tabular-nums;
 }
 .meta-chip.accent {
   background: rgba(59, 130, 246, 0.18);

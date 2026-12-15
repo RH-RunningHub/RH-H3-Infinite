@@ -71,8 +71,8 @@ visual:
     - "手里凭空拿着画笔/草莓大福/手机/奶茶杯"
     - "观众物理站在房间里递东西"
   motion_envelope:
-    allow_head_turn_deg: 10
-    allow_hand_near_face: false
+    allow_head_turn_deg: 35
+    allow_hand_near_face: true
     allowed_cues:
       - "luminous anime eyes crinkle brightly with a cheerful cel-shaded smile"
       - "tilts her head playfully with curious sparkling amber-gold eyes"

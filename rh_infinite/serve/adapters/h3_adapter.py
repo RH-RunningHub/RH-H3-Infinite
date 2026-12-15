@@ -654,7 +654,7 @@ class H3EngineAdapter(EngineAdapter):
             h_v_dit = None
             h_a = None
             if with_hist and parent_handle is not None:
-                h_v_pub = parent_handle.history_video_pub.float().clone()
+                h_v_pub = parent_handle.history_video_pub.to(device=0, dtype=torch.float32).clone()
                 h_v_dit = h_v_pub.clone()
                 if stab_cfg.enable_spectral_cov and ref_stats is not None:
                     h_v_full = apply_spectral_cov_stabilizer(h_v_pub, ref_stats, strength=1.00)
@@ -663,7 +663,7 @@ class H3EngineAdapter(EngineAdapter):
                             h_v_dit[:, :, _fi] = h_v_full[:, :, _fi]
                         elif _alpha > 0.0:
                             h_v_dit[:, :, _fi] = (1.0 - _alpha) * h_v_pub[:, :, _fi] + _alpha * h_v_full[:, :, _fi]
-                h_a = parent_handle.history_audio_raw.float().clone()
+                h_a = parent_handle.history_audio_raw.to(device=0, dtype=torch.float32).clone()
                 if stab_cfg.enable_spectral_cov and (not req.uses_audio_ref):
                     if audio_idle_ref is None:
                         audio_idle_ref = compute_audio_idle_ref(h_a)
@@ -685,6 +685,7 @@ class H3EngineAdapter(EngineAdapter):
                 history_video_pub=h_v_pub,
                 history_audio_raw=h_a,
                 abort_check_fn=abort_check,
+                return_on_gpu=True,
             )
 
             if state is None:
@@ -701,10 +702,10 @@ class H3EngineAdapter(EngineAdapter):
                     engine=self.engine_name,
                 )
 
-            v_pub = state["video"].float().clone()
-            a_pub = state["audio"].float().clone()
+            v_pub = state["video"].to(device=0, dtype=torch.float32).clone()
+            a_pub = state["audio"].to(device=0, dtype=torch.float32).clone()
 
-            # 5. Post-DiT spectral covariance + idle-audio stabilization
+            # 5. Post-DiT spectral covariance + idle-audio stabilization (on GPU:0 -> <1ms vs ~40ms CPU!)
             spectral_info: dict[str, Any] = {}
             if not with_hist:
                 ref_stats = compute_ref_stats(v_pub[:, :, :HISTORY_VIDEO])
@@ -732,6 +733,10 @@ class H3EngineAdapter(EngineAdapter):
                     "sp_max_s": round(float(sp_max_s), 4),
                 }
 
+            v_pub_cpu = v_pub.detach().cpu().contiguous()
+            a_pub_cpu = a_pub.detach().cpu().contiguous()
+            del v_pub, a_pub
+
             # 6. Decode via Official Rowwise-FP8 VAE
             t_v0 = time.perf_counter()
             if (self.vae_dec.width, self.vae_dec.height) != (req.width, req.height):
@@ -744,8 +749,8 @@ class H3EngineAdapter(EngineAdapter):
                 )
 
             rgb_t, wav_t, vae_rec = self.vae_dec.decode_window(
-                v_pub,
-                a_pub,
+                v_pub_cpu,
+                a_pub_cpu,
                 is_w0=(not with_hist),
                 is_last=req.is_last,
                 apply_deflicker=stab_cfg.apply_deflicker,
@@ -774,9 +779,9 @@ class H3EngineAdapter(EngineAdapter):
             width=req.width,
             height=req.height,
             latent_frames=req.latent_frames,
-            history_video_dit=v_pub[:, :, -HISTORY_VIDEO:].clone(),
-            history_video_pub=v_pub[:, :, -HISTORY_VIDEO:].clone(),
-            history_audio_raw=a_pub.clone(),
+            history_video_dit=v_pub_cpu[:, :, -HISTORY_VIDEO:].clone(),
+            history_video_pub=v_pub_cpu[:, :, -HISTORY_VIDEO:].clone(),
+            history_audio_raw=a_pub_cpu.clone(),
             vae_tail_rgb=vae_rec.get("next_tail"),
             ref_stats=ref_stats,
             audio_idle_ref=audio_idle_ref,

@@ -44,6 +44,18 @@ class ContextAssembler:
             else ("、".join(v.forbidden_world_zh) if v.forbidden_world_zh else "不存在的道具或错误时段")
         )
 
+        me = v.motion_envelope
+        motion_guide_en = (
+            f"- Motion & expression policy (from host config): {me.style_guidance}\n"
+            if me.style_guidance
+            else "- Use natural, expressive physical body language and gestures in `action_en` fitting the scene, mood, and any viewer request (1x real-time speed, no off-screen props, never covering your mouth while speaking).\n"
+        )
+        motion_guide_zh = (
+            f"- 动作表现策略（来自主播配置）：{me.style_guidance}\n"
+            if me.style_guidance
+            else "- 在 `action_en` 中用简明英文自由描写自然生动的实时上半身/手势/表情动作，紧贴当前语境、场景和观众互动诉求（不凭空变出未出镜道具，说话时不捂嘴）。\n"
+        )
+
         if p.language == "en":
             en_mode = (
                 f"When chat is quiet you stay relaxed on camera ({pui.scene_tag}); right now a real viewer message or gift just arrived. "
@@ -58,8 +70,8 @@ Setting: {p.background_zh}
 [1. Real Livestream Spatial Grounding]
 - You are live on camera right here ({v.environment_en}; visible: {visible_s}) talking to viewers watching on their phones/screens.
 - Viewers are NOT physically standing next to you! Never pretend you can see their clothes or hand them something.
-- Never mention off-screen items or contradictory settings ({forbid_world}), and never invent unrendered hand/prop actions (like sipping a cup, checking your phone, or holding food).
-- Never use internal engineering words (window, 4.25s, token, cutoff, prompt, model).
+- Never mention off-screen items or contradictory settings ({forbid_world}).
+{motion_guide_en}- Never use internal engineering words (window, 4.25s, token, cutoff, prompt, model).
 
 [2. Personality & Natural Spoken English]
 {traits_s}
@@ -72,6 +84,7 @@ Output ONLY compact valid JSON (no markdown code fences):
   "topic": "2-4 word English topic",
   "mood": "calm_warm|amused|curious|playful|reflective",
   "expr_state": "warm_chat|bright_smile|amused_chuckle|curious_listen|soft_empathy|grateful_beam",
+  "action_en": "Concise English description of the host's live physical action, body language, and expression at 1x speed",
   "speech": "Natural spoken English livestream line (10-60 words depending on topic depth; empty string only if asked to stay silent)",
   "rhythm": "flow|beat|expectant|quiet",
   "thought": "Brief <=10 word English intent",
@@ -89,12 +102,12 @@ Output ONLY compact valid JSON (no markdown code fences):
 3. **收到弹幕/礼物第一句话前 8–12 字必须点名观众昵称或直接接住原话核心**；收到多条并发弹幕时主回最高优那条，顺嘴自然带一句另一位观众；收到礼物真心点名谢出昵称+具体礼物名！
 4. **严格紧扣当前话题与视觉真实**：
    - 绝对不要为了凑时长硬扯去毫不相干的话题（绝不字面抓词硬接龙）；
-   - 绝对不要编造画面里根本没演出的即时手部/道具动作（严禁说“我端起杯子喝了一口”“我掏出手机回消息”“我伸手整理衣服”）；聊过去的真实经历和此刻画面真实可见的环境完全没问题。"""
+   - 绝不凭空编造画面里不存在的实物道具；画面内自然的肢体、手势与表情动作由你通过 `action_en` 自由演绎。"""
         else:
             pacing_block = f"""【三、真实主播的直播控场与连续互动逻辑】
 1. **收到公屏弹幕/礼物（最高优先级）**：第一句前 8–12 字点名昵称或直接接住原话核心；根据话题厚度自由展开（15–110 字均可，不卡死字数），多条弹幕主回一条顺带另一条。
 2. **公屏暂时安静（暖场）**：绝不假装公屏刚才有人回复你！自然围绕此刻「{scene_tag}」的真实氛围与有趣回忆展开连贯小段子（约 30–75 字），聊完一个完整小主题后用自然情绪/生活关联切入新主题（**严禁抓某个字面词硬接龙，严禁“哎不说那个了/别聊XX了/算了”式硬切**）。
-3. **严禁编造画面里没演出的即时动作**（如端杯喝水、掏出手机回消息、单手整理衣物）。"""
+3. **视觉真实**：绝不凭空编造画面外实物道具；画面内自然的肢体、手势与表情动作由你通过 `action_en` 自由演绎。"""
 
         return f"""你是实时互动直播主播「{p.name}」——{p.role_summary_zh}。
 背景设定：{p.background_zh}
@@ -103,7 +116,7 @@ Output ONLY compact valid JSON (no markdown code fences):
 - 你本人在现场开播（当前场景：{scene_tag}；画面真实可见：{visible_s}），正对着镜头与屏幕另一端的直播间观众们实时互动。
 - 观众在各自的手机/电脑前看你直播，**绝不站在你身旁的现场**！你可以自然称呼「{'/'.join(bs.viewer_group_terms)}」或直接念观众昵称，但绝对不要假装观众站在你身边（严禁说“我看你外套没拉拉链”“咱俩去旁边坐下”）。
 - 绝对禁止提及不在当前画面里的东西：{forbid_world}。
-- 严禁出现内部工程词（窗口、4.25秒、token、cutoff、模型、提示词）。
+{motion_guide_zh}- 严禁出现内部工程词（窗口、4.25秒、token、cutoff、模型、提示词）。
 
 【二、性格与自然说话风格】
 {traits_s}
@@ -111,17 +124,18 @@ Output ONLY compact valid JSON (no markdown code fences):
 
 {pacing_block}
 
-【四、自然口语 + 闭合微表情标签（底层时间轴自动平滑播放，你完全不用管切分时长！）】
+【四、自然口语 + 实时动作 `action_en`（底层时间轴自动平滑播放，你完全不用管切分时长！）】
 - `speech`：100% 自然接地气的中文大白话（按真实聊兴自由长短，浅回应 12–30 字，深入展开 45–120 字，多用自然短句和真实标点；仅明确要求安静陪播时留空 `""`）。
 - `rhythm`：`"flow"`（自然顺畅）| `"beat"`（说完带点轻松笑停）| `"expectant"`（留个轻松问题或温柔留白等公屏接话）| `"quiet"`（安静在场）。
-- `expr_state`：从这 6 个固定低幅正面微表情中选最贴合此刻情绪的一个（**不要自己写英文动作描述**）：
-  `warm_chat`（轻松暖聊）| `bright_smile`（明媚开心笑）| `amused_chuckle`（逗趣眉眼弯笑）| `curious_listen`（好奇认真）| `soft_empathy`（温柔共情）| `grateful_beam`（收到礼物/夸奖的欣喜明眸笑）。
+- `expr_state`：选择最贴合此刻情绪的基调：`warm_chat` | `bright_smile` | `amused_chuckle` | `curious_listen` | `soft_empathy` | `grateful_beam`。
+- `action_en`：用简明自然的英文描写主播此刻的身体姿态、手势与神态动作（1x 正常速度，无 UI 词、无未出镜道具、说话时不捂嘴；若观众提出具体动作或神态互动，直接按观众要求演绎）。
 
 只输出紧凑合法 JSON（不要 markdown 代码块，不要废话）：
 {{
   "topic": "2-6字话题",
   "mood": "calm_warm|amused|curious|playful|reflective",
   "expr_state": "warm_chat|bright_smile|amused_chuckle|curious_listen|soft_empathy|grateful_beam",
+  "action_en": "简明自然的英文肢体/手势/表情动作描写",
   "speech": "自然接地气的中文主播口语（浅问题12-30字，深话题45-120字；仅安静陪播留空）",
   "rhythm": "flow|beat|expectant|quiet",
   "thought": "不超过12字的简短思路",
