@@ -155,7 +155,7 @@ rh-infinite quantize --engine realita \
 
 ```bash
 # 第 1 步：克隆仓库，按序安装 PyTorch (+cu130)、锁定版 diffusers 与本包
-git clone https://github.com/RunningHubAI/RH-H3-Infinite.git
+git clone https://github.com/RH-RunningHub/RH-H3-Infinite.git
 cd RH-H3-Infinite
 pip install "torch>=2.10.0" "torchvision" --index-url https://download.pytorch.org/whl/cu130
 pip install "diffusers==0.42.0"
@@ -371,7 +371,7 @@ RH-H3-Infinite/
   title   = {RH-H3 Infinite: Breaking the Horizon and Hardware Walls for 33B Unified Audio-Video Foundation Models},
   author  = {RunningHub AI Research Team},
   year    = {2026},
-  url     = {https://github.com/RunningHubAI/RH-H3-Infinite}
+  url     = {https://github.com/RH-RunningHub/RH-H3-Infinite}
 }
 ```
 
