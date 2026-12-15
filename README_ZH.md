@@ -112,17 +112,23 @@
 | *仅自导出用上游 BF16* *（可选）* | `REALITA_MODEL_DIR`（`sensenova/SenseNova-Realita-V1.0`）——**推理无需配置**；仅自导出 `rh-infinite quantize` 时按需下载 | `.env` 留空即可 | [sensenova/SenseNova-Realita-V1.0](https://huggingface.co/sensenova/SenseNova-Realita-V1.0) | [SenseTime/SenseNova-Realita-V1.0](https://modelscope.cn/models/SenseTime/SenseNova-Realita-V1.0) |
 
 <details>
-<summary><b>ModelScope（魔搭）优先下载命令与 <code>rh-infinite quantize</code> 单文件自导出命令</b></summary>
+<summary><b>Hugging Face / ModelScope 下载命令与 <code>rh-infinite quantize</code> 单文件自导出命令</b></summary>
 
 ```bash
-# 推荐：仅下载两个通用单文件 NVFP4 权重 + 共享 MiniMax-H3 VAE/Qwen + LBH-2D（海外可切换 --source hf）
-rh-infinite download --target h3-fp4 --source modelscope
-rh-infinite download --target realita-fp4 --source modelscope
+# 推荐：从 Hugging Face 下载两个通用单文件 NVFP4 权重，共享 MiniMax-H3 VAE/Qwen 与 LBH-2D 支持魔搭镜像
+rh-infinite download --target h3-fp4 --source hf
+rh-infinite download --target realita-fp4 --source hf
 rh-infinite download --target h3 --source modelscope
 rh-infinite download --target upscaler --source modelscope
 
+# 或直接使用 Hugging Face CLI 拉取单文件权重（https://huggingface.co/RunningHub-Official/RH-H3-Infinite-Weights）：
+hf download RunningHub-Official/RH-H3-Infinite-Weights \
+  rh_h3_infinite_exp4c_g080_nvfp4.safetensors \
+  sensenova_realita_v1_nvfp4.safetensors \
+  --local-dir ./models
+
 # 可选：下载全部 7 位内置主播高清图与音色包（Chloe 与小满已随仓库内置）
-rh-infinite download --target assets --source modelscope
+rh-infinite download --target assets --source hf
 
 # 可选：由原始权重自行复现导出两个通用单文件 NVFP4 权重
 rh-infinite quantize --engine h3 \

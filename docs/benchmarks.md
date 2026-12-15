@@ -141,10 +141,12 @@ Both engines share a unified SWIZZLE_32_4_4 tiled NVFP4-RHT16 single-file checkp
 
 ### 5.1 Release Checkpoint Manifest & Verification
 
+Official Hugging Face Weights Repo: **[https://huggingface.co/RunningHub-Official/RH-H3-Infinite-Weights](https://huggingface.co/RunningHub-Official/RH-H3-Infinite-Weights)**
+
 | Checkpoint Filename | Exact Size | Tensors | Format & Embedded Metadata | Verified SHA-256 |
 | :--- | :--- | :---: | :--- | :--- |
-| `rh_h3_infinite_exp4c_g080_nvfp4.safetensors` | **`11.67 GiB`** (`12.53 GB`, `12,528,603,744 B`) | `932` | `rh_h3_infinite_nvfp4_rht16_v1` (`do_rht=true`, `lora_merged=true`, Curve-AdaLN + `token_refiner` + `transformer_config_json`) | `26f50280d133f0330defbe8a9389d02112c5e97da9303e73bb825d97e70a32f6` |
-| `sensenova_realita_v1_nvfp4.safetensors` | **`11.91 GiB`** (`12.79 GB`, `12,785,500,428 B`) | `844` | `sensenova_realita_nvfp4_rht16_v1` (`do_rht=true`, embedded `transformer_config_json` + `adaln_b4`/`adaln_std` + all 38 `non_block.*`) | `fd7891f55c82dc2f99ddecadb407620797efd420da0c5b73da6a5a07acb31e5b` |
+| [`rh_h3_infinite_exp4c_g080_nvfp4.safetensors`](https://huggingface.co/RunningHub-Official/RH-H3-Infinite-Weights/blob/main/rh_h3_infinite_exp4c_g080_nvfp4.safetensors) | **`11.67 GiB`** (`12.53 GB`, `12,528,603,744 B`) | `932` | `rh_h3_infinite_nvfp4_rht16_v1` (`do_rht=true`, `lora_merged=true`, Curve-AdaLN + `token_refiner` + `transformer_config_json`) | `26f50280d133f0330defbe8a9389d02112c5e97da9303e73bb825d97e70a32f6` |
+| [`sensenova_realita_v1_nvfp4.safetensors`](https://huggingface.co/RunningHub-Official/RH-H3-Infinite-Weights/blob/main/sensenova_realita_v1_nvfp4.safetensors) | **`11.91 GiB`** (`12.79 GB`, `12,785,500,428 B`) | `844` | `sensenova_realita_nvfp4_rht16_v1` (`do_rht=true`, embedded `transformer_config_json` + `adaln_b4`/`adaln_std` + all 38 `non_block.*`) | `fd7891f55c82dc2f99ddecadb407620797efd420da0c5b73da6a5a07acb31e5b` |
 
 ### 5.2 Strict Single-FP4-Only Isolated E2E Verification (`unset PYTHONPATH`, 22/22 `.so` Built From Scratch)
 

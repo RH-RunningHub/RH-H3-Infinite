@@ -180,6 +180,7 @@ rh-infinite cinema \
 
 **RH-H3 Infinite** ships a topology-agnostic single-file Blackwell SM120 NVFP4-RHT16 checkpoint (`rh_h3_infinite_exp4c_g080_nvfp4.safetensors`) that packs Curve-AdaLN, norms, RoPE, patch projections, FP32-merged `token_refiner`, embedded `transformer_config_json`, and all 50 layers of `exp4c_g080`-merged NVFP4-RHT16 linear weights (`[N//128, K//64, 512]` SWIZZLE_32_4_4 tiles):
 
+- **Hugging Face Repo**: [https://huggingface.co/RunningHub-Official/RH-H3-Infinite-Weights](https://huggingface.co/RunningHub-Official/RH-H3-Infinite-Weights) ([direct file](https://huggingface.co/RunningHub-Official/RH-H3-Infinite-Weights/blob/main/rh_h3_infinite_exp4c_g080_nvfp4.safetensors))
 - **Artifact**: `rh_h3_infinite_exp4c_g080_nvfp4.safetensors` — **`11.67 GiB`** (`12.53 GB`, `12,528,603,744 B`, `932` tensors, format `rh_h3_infinite_nvfp4_rht16_v1`)
 - **Verified SHA-256**: `26f50280d133f0330defbe8a9389d02112c5e97da9303e73bb825d97e70a32f6`
 - **Zero INT8c / Zero LoRA at Inference**: One file natively powers `1 / 4 / 8` GPUs via bit-exact tile slicing (`cos = 1.000000`, `max_diff = 0.000000` vs. online INT8c+LoRA NVFP4):

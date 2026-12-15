@@ -26,6 +26,7 @@ This builds `librealita_nvfp4.so`, `librealita_fused_ops.so`, and `libqwen_tp4_o
 
 **SenseNova-Realita SM120** now uses a single topology-agnostic Blackwell SM120 NVFP4-RHT16 checkpoint (`sensenova_realita_v1_nvfp4.safetensors`) that supersedes the legacy 6-file TP4 shards and eliminates the 135 GB BF16 `REALITA_MODEL_DIR` requirement at inference time:
 
+- **Hugging Face Repo**: [https://huggingface.co/RunningHub-Official/RH-H3-Infinite-Weights](https://huggingface.co/RunningHub-Official/RH-H3-Infinite-Weights) ([direct file](https://huggingface.co/RunningHub-Official/RH-H3-Infinite-Weights/blob/main/sensenova_realita_v1_nvfp4.safetensors))
 - **Artifact**: `sensenova_realita_v1_nvfp4.safetensors` — **`11.91 GiB`** (`12.79 GB`, `12,785,500,428 B`, `844` tensors, format `sensenova_realita_nvfp4_rht16_v1`)
 - **Verified SHA-256**: `fd7891f55c82dc2f99ddecadb407620797efd420da0c5b73da6a5a07acb31e5b`
 - **Self-Contained Metadata & Embedded AdaLN**: Packs `transformer_config_json`, all 38 `non_block.*` tensors (including `time_embedder.*` and `norm_out.linear.*`), per-layer norms, 50 layers of `[N//128, K//64, 512]` NVFP4-RHT16 tiles (`1 / 2 / 4 / 8`-GPU compatible, bit-exact `max_diff = 0.000000` vs. online BF16 NVFP4), and precomputed `adaln_b4` / `adaln_std` tables (`36.2 ms` load).

@@ -121,6 +121,12 @@ rh-infinite download --target realita-fp4 --source hf
 rh-infinite download --target h3 --source hf
 rh-infinite download --target upscaler --source hf
 
+# Or download directly with Hugging Face CLI (`pip install huggingface-hub`):
+hf download RunningHub-Official/RH-H3-Infinite-Weights \
+  rh_h3_infinite_exp4c_g080_nvfp4.safetensors \
+  sensenova_realita_v1_nvfp4.safetensors \
+  --local-dir ./models
+
 # Optional: full 7-host studio portrait & voice pack (Chloe EN & Xiaoman ZH are already bundled!)
 rh-infinite download --target assets --source hf
 
