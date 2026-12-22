@@ -5,7 +5,7 @@ Supports:
   - 8x RTX 5090 (`--gpus 8`, `TP4xCP2` Switch-matched DiT + Switch-Aware 8-GPU VAE, ~32.8-35.0 fps)
   - Task modes: `Ref2VA` (image-only ref), `RefA2V` (image + driving audio), `RefA2VA` (image + voice ref)
   - Resolutions: `544x960`, `768x1344`, `1344x768`, or host default
-  - Full `rh_infinite.agent` (`LiveEvolutionBrain` + `RealitaLiveDirector` + tiered mobility)
+  - Full `rh_infinite.agent` (`LiveAgentRuntime` + `RealitaPromptCompiler` + tiered mobility)
   - Broadcast `rh_infinite.common.egress.EgressManager` (fMP4/MSE hub, RTMP, SRT, HLS, MP4 recording)
   - Optional paired `rh_infinite.demo_web.app` launcher (`launch_realita_live_with_web`)
 """
@@ -21,11 +21,12 @@ import subprocess
 import sys
 import time
 from collections import deque
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
+from rh_infinite.agent import SessionControlPoller, make_audio_polish
 from rh_infinite.common.env_loader import get_llm_env, load_dotenv_if_present
 from rh_infinite.common.kernel_loader import resolve_output_dir
 from rh_infinite.realita.core.compat import (
@@ -86,7 +87,10 @@ class RealitaLiveConfig:
     burst_action_tier: str = ""
     scene_tier: str = ""
     vocal_tier: str = ""
+    governance: str = ""
     llm_base_url: str = ""
+    llm_model: str = ""
+    llm_thinking: str = "off"
     max_chunks: int = 0  # 0 = infinite live broadcast
     no_pace: bool = False
     record_mp4: bool = False
@@ -158,97 +162,6 @@ def _load_audio_32k_stereo(path: Path, max_seconds: float = 8.0) -> tuple[torch.
     return torch.from_numpy(pcm_2s).unsqueeze(1).contiguous(), pcm_2s
 
 
-class SessionControlPoller:
-    """Append-only JSONL control-plane poller shared with `rh_infinite.demo_web`."""
-
-    def __init__(self, path: Path) -> None:
-        self.path = path
-        self.offset = path.stat().st_size if path.exists() else 0
-
-    def poll_all(self) -> list[dict[str, Any]]:
-        if not self.path.exists():
-            return []
-        try:
-            sz = self.path.stat().st_size
-            if sz <= self.offset:
-                return []
-            with self.path.open("rb") as f:
-                f.seek(self.offset)
-                raw = f.read()
-                self.offset = f.tell()
-            out: list[dict[str, Any]] = []
-            for ln in raw.decode("utf-8", errors="ignore").splitlines():
-                ln = ln.strip()
-                if ln:
-                    try:
-                        out.append(json.loads(ln))
-                    except json.JSONDecodeError:
-                        pass
-            return out
-        except OSError:
-            return []
-
-
-def _patch_host_persona(base_host: HostPackage, patch: dict[str, Any]) -> HostPackage:
-    from rh_infinite.agent.schema.host import HostPersonaSpec, PresenceUISpec
-
-    p = base_host.persona
-    pui = base_host.effective_presence_ui()
-    new_persona = HostPersonaSpec(
-        name=str(patch.get("name") or p.name),
-        role_summary_zh=str(patch.get("role_summary") or p.role_summary_zh),
-        background_zh=str(patch.get("background") or p.background_zh),
-        traits_zh=tuple(patch["traits"]) if patch.get("traits") else p.traits_zh,
-        base_valence=p.base_valence,
-        base_arousal=p.base_arousal,
-        base_warmth=p.base_warmth,
-        base_playfulness=p.base_playfulness,
-        broadcast_style=p.broadcast_style,
-        topic_domains_zh=tuple(patch["topic_domains"]) if patch.get("topic_domains") else p.topic_domains_zh,
-        ambient_cues=p.ambient_cues,
-        fallback_lines=p.fallback_lines,
-        init_thought_zh=str(patch.get("init_thought") or p.init_thought_zh),
-        init_log_zh=p.init_log_zh,
-        gender=str(patch.get("gender") or p.gender),
-        language=str(patch.get("language") or p.language),
-    )
-    new_pui = PresenceUISpec(
-        locale=str(patch.get("locale") or patch.get("language") or pui.locale),
-        scene_tag=str(patch.get("scene_tag") or pui.scene_tag),
-        idle_chapter=str(patch.get("idle_chapter") or pui.idle_chapter),
-        idle_thought=str(patch.get("idle_thought") or pui.idle_thought),
-        idle_feed_label=str(patch.get("idle_feed_label") or pui.idle_feed_label),
-        afterglow_feed_label=str(patch.get("afterglow_feed_label") or pui.afterglow_feed_label),
-        idle_state_label=str(patch.get("idle_state_label") or pui.idle_state_label),
-        quiet_state_label=str(patch.get("quiet_state_label") or pui.quiet_state_label),
-        input_placeholder=str(patch.get("input_placeholder") or pui.input_placeholder),
-        viewer_presets=tuple(patch["viewer_presets"]) if patch.get("viewer_presets") else pui.viewer_presets,
-        default_viewer=str(patch.get("default_viewer") or pui.default_viewer),
-    )
-    return replace(
-        base_host,
-        display_title=str(patch.get("display_title") or base_host.display_title),
-        persona=new_persona,
-        presence_ui=new_pui,
-    )
-
-
-def _make_audio_polish(host_pkg: HostPackage, cfg: StudioConfig) -> LiveAudioBedPolish:
-    from rh_infinite.common.physics import LiveAudioBedPolish
-
-    bed_db = (
-        float(cfg.audio.bed_db_override)
-        if cfg.audio.bed_db_override is not None
-        else (-62.0 if host_pkg.vocal.ambient_bed_db <= -48.0 else max(-58.0, host_pkg.vocal.ambient_bed_db - 6.0))
-    )
-    return LiveAudioBedPolish(
-        sr=cfg.audio.sample_rate_in,
-        bed_db=bed_db,
-        floor_db=min(-68.0, host_pkg.vocal.ambient_floor_db),
-        bed_seconds=24,
-    )
-
-
 def _slice_cyclic_rows(rows: torch.Tensor, start: int, length: int) -> torch.Tensor:
     """Slice `[1, total, C]` cleanly starting at `start` for `length` rows (wrapping smoothly)."""
     total = int(rows.shape[1])
@@ -308,9 +221,11 @@ class RealitaLiveDriver:
         from PIL import Image
 
         from rh_infinite.agent import (
-            LiveEvolutionBrain,
-            RealitaLiveDirector,
+            AgentHyperparams,
+            LiveAgentRuntime,
+            RealitaPromptCompiler,
             RealitaSegment,
+            compile_realita_global_text,
             load_host_package,
             resolve_host_asset,
         )
@@ -456,34 +371,76 @@ class RealitaLiveDriver:
             flush=True,
         )
 
-        # 2. Initialize LiveEvolutionBrain + RealitaLiveDirector
-        brain = LiveEvolutionBrain(
-            relay_url=studio_cfg.agent.llm_base_url,
-            api_key=(studio_cfg.agent.llm_api_key or None),
-            model=(studio_cfg.agent.llm_model or None),
-            inbox_path=inbox_path,
-            scene=host_pkg,
+        # 2. Initialize Unified Single-Track LiveAgentRuntime + RealitaPromptCompiler
+        hp_raw = dict(getattr(studio_cfg.agent, "hyperparams", None) or {})
+        hp_llm = dict(hp_raw.get("llm") or {})
+        hp_llm.setdefault("timeout_s", float(getattr(studio_cfg.agent, "llm_timeout_s", 8.5)))
+        hp_llm.setdefault("max_retries", int(getattr(studio_cfg.agent, "max_retries", 2)))
+        hp_llm["thinking_mode"] = str(rcfg.llm_thinking or getattr(studio_cfg.agent, "llm_thinking", "off") or "off")
+        hp_raw["llm"] = hp_llm
+        hp_rt = dict(hp_raw.get("runtime") or {})
+        hp_rt.setdefault("seed", int(rcfg.seed))
+        hp_raw["runtime"] = hp_rt
+        agent_hp = AgentHyperparams.from_dict(hp_raw)
+
+        compiler = RealitaPromptCompiler(
+            host_pkg,
+            chunk_dur_s=chunk_dur_s,
+            action_tier=(rcfg.action_tier or "A1"),
+            scene_tier=(rcfg.scene_tier or "S1"),
+            vocal_tier=(rcfg.vocal_tier or "V1"),
+        )
+        brain = LiveAgentRuntime(
+            host_pkg,
             mode=studio_cfg.agent.mode,
+            governance=(rcfg.governance or studio_cfg.agent.governance_preset),
+            hyperparams=agent_hp,
+            compiler=compiler,
+            relay_url=studio_cfg.agent.llm_base_url,
+            api_key=(studio_cfg.agent.llm_api_key or ""),
+            model=(rcfg.llm_model or studio_cfg.agent.llm_model or "gpt-4o-mini"),
+            inbox_path=inbox_path,
             trace_path=out_dir / "agent_trace.jsonl",
-            audience_persist_path=out_dir / "audience_memory.json",
+            audience_persist_path=None,
             window_s=3.54,
             idle_window_s=5.67,
         )
-        director = RealitaLiveDirector(
-            brain,
-            host_pkg,
-            width=live_width,
-            height=live_height,
-            chunk_dur_s=chunk_dur_s,
-            idle_chunks=9999,
-            action_tier=(rcfg.action_tier or None),
-            burst_action_tier=(rcfg.burst_action_tier or None),
-            scene_tier=(rcfg.scene_tier or None),
-            vocal_tier=(rcfg.vocal_tier or None),
-        )
+        pending_stage_segs: deque[RealitaSegment] = deque()
+
+        def _mobility_dict() -> dict[str, str]:
+            return {
+                "action_tier": compiler.action_tier,
+                "scene_tier": compiler.scene_tier,
+                "vocal_tier": compiler.vocal_tier,
+            }
+
+        def _static_prompts_to_warm(pkg: HostPackage) -> list[str]:
+            return [
+                f"Silent portrait presence with lips softly closed: {pkg.persona.name} breathes calmly with steady gaze.",
+            ]
+
+        def _plan_to_segment(plan_obj: Any) -> RealitaSegment:
+            d = plan_obj.to_engine_dict()
+            ex = dict(getattr(plan_obj, "engine_extra", None) or {})
+            is_silent = not bool(d.get("uses_audio_ref"))
+            kind_raw = str(ex.get("kind") or ("idle" if is_silent else "speech")).upper()
+            n_ch = max(2, int(ex.get("n_chunks") or (4 if not is_silent else 6)))
+            return RealitaSegment(
+                is_silent=is_silent,
+                kind=kind_raw,
+                n_chunks=n_ch,
+                motion_text=str(d.get("prompt") or ""),
+                spoken_line=str(d.get("spoken_line") or ""),
+                action_id=str(d.get("prompt_state") or ""),
+                action_tier=str(ex.get("action_tier") or compiler.action_tier),
+                scene_tier=str(ex.get("scene_tier") or compiler.scene_tier),
+                vocal_tier=str(ex.get("vocal_tier") or compiler.vocal_tier),
+                song_title="",
+                meta=d,
+            )
 
         # 3. Initialize EgressManager (h264_nvenc -> fMP4/MSE hub -> optional RTMP/SRT/HLS/MP4)
-        audio_polish = _make_audio_polish(host_pkg, studio_cfg)
+        audio_polish = make_audio_polish(host_pkg, studio_cfg)
         egress = EgressManager(
             out_dir,
             width=live_width,
@@ -635,7 +592,7 @@ class RealitaLiveDriver:
                 drive_pcm_2s = drv_pcm
 
             num_audio_refs = 1 if has_ref_audio else 0
-            g_text = director.compile_global_text()
+            g_text = compile_realita_global_text(pkg, width=w, height=h)
             g_emb, g_tags = qwen.encode_reference_prompt(g_text, [pil_ref], num_audio_refs)
             ref_v_rows, ref_geom = vae.encode_reference_image(pil_ref)
 
@@ -679,7 +636,7 @@ class RealitaLiveDriver:
                 }
             )
 
-            for sp in director.static_prompts_to_warm():
+            for sp in _static_prompts_to_warm(pkg):
                 qwen.encode_text(sp, bucket_len=128)
             eng.synchronize_all()
 
@@ -691,7 +648,7 @@ class RealitaLiveDriver:
             dt_s = time.perf_counter() - t_s
             print(
                 f"[Realita-{n_gpus}GPU-Live] Session initialized ({pkg.host_id}, {w}x{h}, task={task_mode}, "
-                f"ref_img={pil_ref.size}, ref_a_lat={n_ref_a_lat}, mobility={director.mobility_profile.to_dict()}) "
+                f"ref_img={pil_ref.size}, ref_a_lat={n_ref_a_lat}, mobility={_mobility_dict()}) "
                 f"in {dt_s:.2f}s | VRAM={[round(torch.cuda.memory_allocated(d) / (1024**3), 2) for d in devs]} GiB",
                 flush=True,
             )
@@ -701,7 +658,7 @@ class RealitaLiveDriver:
             if not cached_ref_bundle or kv_cache is None or plan is None:
                 return
             t_r = time.perf_counter()
-            g_text = director.compile_global_text()
+            g_text = compile_realita_global_text(host_pkg, width=live_width, height=live_height)
             g_emb, g_tags = qwen.encode_reference_prompt(
                 g_text,
                 [cached_ref_bundle["pil_ref"]],
@@ -724,11 +681,11 @@ class RealitaLiveDriver:
                 cond_vt=0.999,
             )
             kv_cache.register_ref_video_view(REFERENCE_KEY, REF_VIDEO_KEY, plan.num_reference_video_rows)
-            for sp in director.static_prompts_to_warm():
+            for sp in _static_prompts_to_warm(host_pkg):
                 qwen.encode_text(sp, bucket_len=128)
             eng.synchronize_all()
             print(
-                f"[Realita-{n_gpus}GPU-Live] Hot-reanchored GLOBAL+REF for mobility={director.mobility_profile.to_dict()} "
+                f"[Realita-{n_gpus}GPU-Live] Hot-reanchored GLOBAL+REF for mobility={_mobility_dict()} "
                 f"in {(time.perf_counter() - t_r) * 1000.0:.1f}ms",
                 flush=True,
             )
@@ -760,12 +717,14 @@ class RealitaLiveDriver:
                 "language": host_pkg.persona.language,
                 "gender": host_pkg.persona.gender,
                 "style": host_pkg.visual.style,
-                "role_summary": host_pkg.persona.role_summary_zh,
-                "background": host_pkg.persona.background_zh,
+                "role_summary": host_pkg.persona.role_summary,
+                "background": host_pkg.persona.background,
                 "scene": host_pkg.host_id,
                 "presence_ui": pui.to_dict(),
                 "quick_actions": list(host_pkg.quick_actions),
-                "broadcast_mode": brain.runtime.mode.value,
+                "broadcast_mode": brain.mode.value,
+                "governance": brain.governance_dict(),
+                "agent_hyperparams": brain.hp.to_dict(),
                 "transport": "fmp4",
                 "lead_s": round(chunk_dur_s, 2),
                 "idle_abort": True,
@@ -774,7 +733,7 @@ class RealitaLiveDriver:
                 "window_s": round(chunk_dur_s, 3),
                 "idle_window_s": round(chunk_dur_s, 3),
                 "sparse_attn": {"enabled": rcfg.attn in ("deco_compact", "deco_sparse"), "mode": rcfg.attn},
-                "mobility": director.mobility_profile.to_dict(),
+                "mobility": _mobility_dict(),
             }
             tmp = ready_path.with_suffix(".json.tmp")
             tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -800,16 +759,44 @@ class RealitaLiveDriver:
                 for cmd in ctrl_poller.poll_all():
                     act = str(cmd.get("action", "")).strip().lower()
                     if act == "reload_persona":
-                        host_pkg = _patch_host_persona(host_pkg, cmd)
-                        director.reload_host(host_pkg, width=live_width, height=live_height, reset_timeline=False)
-                        session_version += 1
-                        _write_ready()
-                        print(f"[Realita-{n_gpus}GPU-Live] Persona hot-reloaded -> {host_pkg.persona.name}", flush=True)
+                        try:
+                            host_pkg = host_pkg.with_persona_patch(cmd)
+                            brain.reload_host(host_pkg, reset_timeline=False)
+                            session_version += 1
+                            brain.set_session_version(session_version)
+                            _write_ready()
+                            print(f"[Realita-{n_gpus}GPU-Live] Persona hot-reloaded -> {host_pkg.persona.name}", flush=True)
+                        except Exception as exc:
+                            print(f"[Realita-{n_gpus}GPU-Live] reload_persona failed ({exc!r})", flush=True)
+                    elif act == "set_governance":
+                        try:
+                            preset = cmd.get("preset")
+                            patch = cmd.get("patch") if isinstance(cmd.get("patch"), dict) else None
+                            gov_d = brain.reload_governance(preset=preset, patch=patch)
+                            session_version += 1
+                            brain.set_session_version(session_version)
+                            _write_ready()
+                            print(
+                                f"[Realita-{n_gpus}GPU-Live] Governance updated -> preset={gov_d.get('preset_id')} (v{session_version})",
+                                flush=True,
+                            )
+                        except Exception as exc:
+                            print(f"[Realita-{n_gpus}GPU-Live] set_governance failed ({exc!r})", flush=True)
+                    elif act == "set_agent_config":
+                        try:
+                            patch = cmd.get("patch") if isinstance(cmd.get("patch"), dict) else {}
+                            brain.reload_hyperparams(patch)
+                            session_version += 1
+                            brain.set_session_version(session_version)
+                            _write_ready()
+                            print(f"[Realita-{n_gpus}GPU-Live] Agent hyperparams updated (v{session_version})", flush=True)
+                        except Exception as exc:
+                            print(f"[Realita-{n_gpus}GPU-Live] set_agent_config failed ({exc!r})", flush=True)
                     elif act == "switch_session":
                         req_host = str(cmd.get("host") or host_pkg.host_id)
                         new_host = load_host_package(req_host)
                         if isinstance(cmd.get("persona_patch"), dict):
-                            new_host = _patch_host_persona(new_host, cmd["persona_patch"])
+                            new_host = new_host.with_persona_patch(cmd["persona_patch"])
                         new_w = int(cmd.get("width") or 0) or new_host.visual.width
                         new_h = int(cmd.get("height") or 0) or new_host.visual.height
                         new_img = Path(cmd["ref_image"]) if cmd.get("ref_image") else None
@@ -817,42 +804,62 @@ class RealitaLiveDriver:
                         new_drv = Path(cmd["drive_audio"]) if cmd.get("drive_audio") else drive_aud_ov
                         host_pkg = new_host
                         live_width, live_height = new_w, new_h
-                        director.reload_host(host_pkg, width=live_width, height=live_height, reset_timeline=True)
+                        brain.reload_host(host_pkg, reset_timeline=True)
+                        pending_stage_segs.clear()
                         _init_session(host_pkg, live_width, live_height, new_img, new_aud, new_drv)
                         egress.reconfigure(
                             width=live_width,
                             height=live_height,
                             host_id=host_pkg.host_id,
-                            audio_polish=_make_audio_polish(host_pkg, studio_cfg),
+                            audio_polish=make_audio_polish(host_pkg, studio_cfg),
                         )
                         cur_f = 0
                         playback_origin_wall = None
                         session_version += 1
+                        brain.set_session_version(session_version)
                         _write_ready()
                     elif act == "set_mobility":
-                        prof, need_re = director.set_mobility(
+                        prev_st = compiler.scene_tier
+                        compiler.set_tiers(
                             action_tier=cmd.get("action_tier"),
-                            burst_action_tier=cmd.get("burst_action_tier"),
-                            idle_action_tier=cmd.get("idle_action_tier"),
                             scene_tier=cmd.get("scene_tier"),
                             vocal_tier=cmd.get("vocal_tier"),
                         )
+                        need_re = compiler.scene_tier != prev_st
                         if need_re:
                             _reanchor_global_live()
                         active_m_text = ""
                         if active_seg is not None and active_seg.is_silent:
                             seg_chunks_left = 0
                         session_version += 1
+                        brain.set_session_version(session_version)
                         _write_ready()
                         print(
-                            f"[Realita-{n_gpus}GPU-Live] Mobility updated -> {prof.to_dict()} (reanchor={need_re})",
+                            f"[Realita-{n_gpus}GPU-Live] Mobility updated -> {_mobility_dict()} (reanchor={need_re})",
                             flush=True,
                         )
                     elif act == "trigger_action":
                         aid = str(cmd.get("action_id") or "heart_gesture").strip()
                         say_ov = str(cmd.get("spoken_line") or "").strip()
-                        nc_ov = cmd.get("n_chunks")
-                        tseg = director.trigger_action(aid, spoken_line=say_ov, n_chunks=(int(nc_ov) if nc_ov else None))
+                        nc_ov = max(2, int(cmd.get("n_chunks") or 4))
+                        act_desc = aid.replace("_", " ")
+                        m_txt = (
+                            f"{host_pkg.persona.name} performs {act_desc} warmly toward the camera"
+                            + (f" while speaking naturally: {say_ov}" if say_ov else " with a soft smile and closed lips.")
+                        )
+                        tseg = RealitaSegment(
+                            is_silent=(not bool(say_ov)),
+                            kind="ACTION",
+                            n_chunks=nc_ov,
+                            motion_text=m_txt,
+                            spoken_line=say_ov,
+                            action_id=aid,
+                            action_tier=compiler.action_tier,
+                            scene_tier=compiler.scene_tier,
+                            vocal_tier=compiler.vocal_tier,
+                            meta={"broadcast_state": "stage_action", "chapter": aid},
+                        )
+                        pending_stage_segs.append(tseg)
                         if active_seg is not None and active_seg.is_silent:
                             seg_chunks_left = 0
                         print(
@@ -861,34 +868,56 @@ class RealitaLiveDriver:
                             flush=True,
                         )
                     elif act == "trigger_sing":
-                        sreq = director.trigger_sing(
-                            title=str(cmd.get("title") or ""),
-                            lyrics=cmd.get("lyrics"),
-                            style=str(cmd.get("style") or ""),
-                            accompaniment=str(cmd.get("accompaniment") or ""),
-                            intro_line=str(cmd.get("intro_line") or ""),
-                        )
-                        if sreq is not None and active_seg is not None and active_seg.is_silent:
-                            seg_chunks_left = 0
-                        print(
-                            f"[Realita-{n_gpus}GPU-Live] Queued SING -> {sreq.title if sreq else 'BLOCKED_BY_V0'}",
-                            flush=True,
-                        )
+                        if compiler.vocal_tier == "V0":
+                            print(f"[Realita-{n_gpus}GPU-Live] Queued SING -> BLOCKED_BY_V0", flush=True)
+                        else:
+                            title = str(cmd.get("title") or "Live Melody").strip()
+                            raw_lyrics = cmd.get("lyrics")
+                            lines = (
+                                [str(x).strip() for x in raw_lyrics if str(x).strip()]
+                                if isinstance(raw_lyrics, list)
+                                else ([ln.strip() for ln in str(raw_lyrics or "").splitlines() if ln.strip()])
+                            )
+                            if not lines:
+                                lines = [host_pkg.default_opening_line()]
+                            style = str(cmd.get("style") or "warm melodic vocal").strip()
+                            for ln in lines:
+                                pending_stage_segs.append(
+                                    RealitaSegment(
+                                        is_silent=False,
+                                        kind="SING",
+                                        n_chunks=5,
+                                        motion_text=f"{host_pkg.persona.name} sways gently and sings in a {style}: {ln}",
+                                        spoken_line=ln,
+                                        action_id="sing_phrase",
+                                        action_tier=compiler.action_tier,
+                                        scene_tier=compiler.scene_tier,
+                                        vocal_tier=compiler.vocal_tier,
+                                        song_title=title,
+                                        meta={"broadcast_state": "singing", "chapter": title},
+                                    )
+                                )
+                            if active_seg is not None and active_seg.is_silent:
+                                seg_chunks_left = 0
+                            print(f"[Realita-{n_gpus}GPU-Live] Queued SING -> {title} ({len(lines)} lines)", flush=True)
                     elif act == "stop_sing":
-                        director.stop_sing()
+                        pending_stage_segs = deque(s for s in pending_stage_segs if s.kind != "SING")
                         if active_seg is not None and active_seg.kind == "SING":
                             seg_chunks_left = 0
                         print(f"[Realita-{n_gpus}GPU-Live] Stopped singing -> settling cleanly", flush=True)
 
                 # 2. Switch motion segment at chunk boundary or preempt silent IDLE on urgent danmaku
                 need_new_seg = (chunk_idx == 0) or (active_seg is None) or (seg_chunks_left <= 0)
-                if not need_new_seg and active_seg.is_silent and director.has_urgent_interrupt():
+                if not need_new_seg and active_seg.is_silent and (bool(pending_stage_segs) or brain.has_urgent_event()):
                     need_new_seg = True
 
                 assert plan is not None and kv_cache is not None and av_dec is not None
                 dt_qwen_ms = 0.0
                 if need_new_seg:
-                    active_seg = director.next_segment()
+                    if pending_stage_segs:
+                        active_seg = pending_stage_segs.popleft()
+                    else:
+                        active_seg = _plan_to_segment(brain.next_plan(max_wait_s=0.05))
                     seg_chunks_left = int(active_seg.n_chunks)
                     m_text = active_seg.motion_text
                     if chunk_idx == 0 or m_text != active_m_text:
@@ -1054,13 +1083,13 @@ class RealitaLiveDriver:
                         playback_origin_wall = time.perf_counter()
                         playback_origin_f = cur_f
 
-                    # Zero-contention AOT Qwen pre-encode during wall-clock pacing slack
+                    # Zero-contention wall-clock pacing slack (pre-warm next queued stage segment if any)
                     if not rcfg.no_pace and playback_origin_wall is not None:
                         aired_s = (cur_f - playback_origin_f) / 24.0
                         wall_s = time.perf_counter() - playback_origin_wall
                         ahead_s = aired_s - wall_s
-                        if ahead_s > 0.35:
-                            next_mt = director.peek_next_motion_text()
+                        if ahead_s > 0.35 and pending_stage_segs:
+                            next_mt = pending_stage_segs[0].motion_text
                             if next_mt:
                                 qwen.encode_text(next_mt, bucket_len=128)
                                 wall_s = time.perf_counter() - playback_origin_wall
@@ -1077,6 +1106,13 @@ class RealitaLiveDriver:
                     egress.submit_async(rgb_u8, wave_t.unsqueeze(0), cur_f, 0, is_silent=gate_silent)
                     luma_m = float(rgb_u8.mean())
                     rtf = dt_e2e_ms / chunk_dur_ms
+                    brain.report_feedback(
+                        window_id=chunk_idx,
+                        aired_text=emit_say,
+                        audio_rms=aud_rms,
+                        rtf=rtf,
+                        window_s=chunk_dur_s,
+                    )
 
                     rec = {
                         "window": chunk_idx,
@@ -1096,7 +1132,7 @@ class RealitaLiveDriver:
                         "scene_tier": emit_st,
                         "vocal_tier": emit_vt,
                         "song_title": emit_song,
-                        "broadcast_mode": brain.runtime.mode.value,
+                        "broadcast_mode": brain.mode.value,
                         "broadcast_state": emit_meta.get("broadcast_state", ""),
                         "chapter": emit_meta.get("chapter", ""),
                         "say": emit_say,

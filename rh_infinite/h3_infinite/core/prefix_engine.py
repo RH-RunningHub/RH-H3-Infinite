@@ -360,8 +360,8 @@ class OnlinePrefixEngine:
         audio_vae: Any | None = None,
         apply_immediately: bool = True,
     ) -> tuple[dict[str, Any], Path, bool]:
+        from rh_infinite.agent.compilers import compile_warmup_h3_prompt
         from rh_infinite.agent.grounding import resolve_host_asset, verify_prefix_parity
-        from rh_infinite.agent.live_evolution import compile_physical_h3_prompt
 
         ref_img = (
             Path(ref_image_override)
@@ -418,10 +418,10 @@ class OnlinePrefixEngine:
             if host_pkg.persona.language == "en"
             else "哈喽大家好呀，欢迎来到直播间！"
         )
-        base_prompt = compile_physical_h3_prompt(
-            "smiles warmly while looking forward with bright eyes",
-            init_say,
-            host=host_pkg,
+        base_prompt = compile_warmup_h3_prompt(
+            host_pkg,
+            spoken_line=init_say,
+            visual_cue="smiles warmly while looking forward with bright eyes",
         )
 
         pres = self._extract_presentation(

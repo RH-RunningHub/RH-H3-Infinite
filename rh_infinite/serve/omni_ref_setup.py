@@ -12,9 +12,38 @@ Supports:
 
 from __future__ import annotations
 
+import hashlib
 import time
 from types import SimpleNamespace
 from typing import Any, Callable
+
+
+def _text_tags_digest(text_token_tags: Any) -> str:
+    """Fast O(L) exact digest of `text_token_tags` so differing ref-token spans never collide in canvas cache."""
+    if text_token_tags is None:
+        return ""
+    if hasattr(text_token_tags, "detach"):
+        raw = text_token_tags.detach().cpu().to(dtype=text_token_tags.dtype).contiguous().numpy().tobytes()
+    else:
+        raw = bytes(int(x) & 0xFF for x in text_token_tags)
+    return hashlib.blake2b(raw, digest_size=8).hexdigest()
+
+
+def _eff_refs_sig(references: list[Any] | None, uses_audio_ref: bool) -> tuple[tuple[str, bool], ...]:
+    """Exact ordered modality signature matching `build_ref2va_packed_sequence` rotary-clock layout."""
+    if not references:
+        return ()
+    out: list[tuple[str, bool]] = []
+    for r in references:
+        kind = str(r.kind if hasattr(r, "kind") else r["kind"])
+        has_aud = bool(r.has_audio if hasattr(r, "has_audio") else r.get("has_audio", kind == "audio"))
+        if kind == "audio" and not uses_audio_ref:
+            continue
+        if kind == "video" and not uses_audio_ref:
+            out.append(("video", False))
+        else:
+            out.append((kind, has_aud))
+    return tuple(out)
 
 # Verified H2 dual-sigma seam continuity ramps (zero jump-cut + zero waffle eigenmode)
 SEAM_GRAD_BASE: tuple[float, ...] = (0.50, 0.45, 0.38, 0.30, 0.24, 0.14, 0.06)
@@ -241,6 +270,8 @@ class OmniRefSlotSetup:
         self.nca = int(self.meta["num_condition_audio_rows"])
         self.n_text = int(self.meta["text_indices"].numel())
         self.seq_len = int(self.meta["position_ids"].shape[0])
+        self._tags_digest: str = _text_tags_digest(text_token_tags)
+        self._refs_sig: tuple[tuple[str, bool], ...] = _eff_refs_sig(references, self.uses_audio_ref)
         self.vh = deps["HISTORY_VIDEO"] * self.rpf
         hist_a = deps["HISTORY_AUDIO"]
         self.ah_idx = torch.cat((torch.arange(hist_a), torch.arange(self.AT, self.AT + hist_a))).to(0)
@@ -260,8 +291,9 @@ class OmniRefSlotSetup:
         height: int,
         latent_frames: int = 37,
         uses_audio_ref: bool = True,
+        references: list[Any] | None = None,
     ) -> tuple[Any, ...]:
-        """O(1) pure-integer geometric layout signature matching `layout_signature()` (~0.01ms, zero tensor allocs)."""
+        """Collision-free O(L) geometric & reference-order layout signature matching `layout_signature()`."""
         spec = h3_window_spec(latent_frames)
         t_val = int(spec["latent_frames"])
         n_text = int(text_token_tags.numel()) if hasattr(text_token_tags, "numel") else len(text_token_tags)
@@ -273,13 +305,26 @@ class OmniRefSlotSetup:
         else:
             aud_shapes = ()
             nca = 0
-        return (int(width), int(height), t_val, n_text, ncv, nca, vis_shapes, aud_shapes)
+        tags_dig = _text_tags_digest(text_token_tags)
+        refs_sig = _eff_refs_sig(references, bool(uses_audio_ref))
+        return (int(width), int(height), t_val, n_text, ncv, nca, vis_shapes, aud_shapes, tags_dig, refs_sig)
 
     def layout_signature(self) -> tuple[Any, ...]:
         """Exact geometric signature determining whether an `NVFP4CanvasStack` CUDA graph can be reused."""
         vis_shapes = tuple(tuple(int(x) for x in t.shape) for t in self.vis_lats)
         aud_shapes = tuple(tuple(int(x) for x in t.shape) for t in self.aud_lats)
-        return (self.width, self.height, self.T, self.n_text, self.ncv, self.nca, vis_shapes, aud_shapes)
+        return (
+            self.width,
+            self.height,
+            self.T,
+            self.n_text,
+            self.ncv,
+            self.nca,
+            vis_shapes,
+            aud_shapes,
+            self._tags_digest,
+            self._refs_sig,
+        )
 
     def update_in_place(
         self,
@@ -332,8 +377,14 @@ class OmniRefSlotSetup:
         return self._anchor_rows_cache
 
     def step_history_sigmas_h2(self, step_i: int, nfe: int) -> tuple[tuple[float, ...], tuple[float, ...]]:
+        """Dual-sigma H2 seam continuity across 4-step, 6-step, and 8-step Flow-Matching schedules."""
         f32 = self._deps["f32"]
-        if nfe == 4 and self._deps["STEP_MASK"][step_i] == "1":
+        use_h2 = (
+            (nfe == 4 and self._deps["STEP_MASK"][step_i] == "1")
+            or (nfe == 6 and step_i in (1, 2, 3, 4))
+            or (nfe >= 8 and 1 <= step_i <= (nfe - 3))
+        )
+        if use_h2:
             return tuple(f32(x) for x in SEAM_H2_ACTUAL), tuple(f32(x) for x in SEAM_H2_DECLARED)
         base = tuple(f32(x) for x in SEAM_GRAD_BASE)
         return base, base

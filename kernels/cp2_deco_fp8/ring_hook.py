@@ -256,6 +256,8 @@ class CP2RingDeCoAttention:
 
                 if self.use_cuda_graphs:
                     cs = r["compute"]
+                    gpool = torch.cuda.graph_pool_handle()
+                    b["gpool"] = gpool
                     for gname, fn in (
                         ("g1", lambda: self._exec_g1(d, r, b)),
                         ("g2", lambda: self._exec_g2(d, r, b)),
@@ -264,15 +266,16 @@ class CP2RingDeCoAttention:
                         ("g_merge", lambda: self._exec_merge(d, r, b)),
                     ):
                         g = torch.cuda.CUDAGraph()
-                        with torch.cuda.graph(g, stream=cs):
+                        with torch.cuda.graph(g, pool=gpool, stream=cs):
                             fn()
                         b[gname] = g
                     b["g_rem"] = []
                     for c in range(N_CHUNKS):
                         g = torch.cuda.CUDAGraph()
-                        with torch.cuda.graph(g, stream=cs):
+                        with torch.cuda.graph(g, pool=gpool, stream=cs):
                             self._exec_remote_chunk(d, r, b, c)
                         b["g_rem"].append(g)
+                    torch.cuda.synchronize(d)
                     torch.cuda.synchronize(d)
 
         block.attention_stage = self.run
@@ -460,4 +463,15 @@ class CP2RingDeCoAttention:
     def close(self):
         self.block.synchronize()
         self.block.attention_stage = self.original
+        for d, b in enumerate(self.bufs):
+            with torch.cuda.device(d):
+                for gname in ("g1", "g2", "g3", "g4_loc", "g_merge"):
+                    g = b.pop(gname, None)
+                    if g is not None:
+                        g.reset()
+                for g in b.pop("g_rem", ()):
+                    if g is not None:
+                        g.reset()
+                b.pop("gpool", None)
+                torch.cuda.synchronize(d)
         self.bufs.clear()

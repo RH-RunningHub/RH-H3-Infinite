@@ -18,7 +18,7 @@ import threading
 import time
 from dataclasses import dataclass
 
-_PID_OWNER_RE = re.compile(r"^(?:live|cinema|eval|cli|realita)_(\d+)$")
+_PID_OWNER_RE = re.compile(r"^(?:live|cinema|eval|cli|realita|quick)(?:_[A-Za-z0-9.-]+)*_(\d+)$")
 
 
 def _local_owner_is_dead(owner: str | None) -> bool:

@@ -1,0 +1,318 @@
+preset_id: douyin_live
+description: "Douyin (抖音) production livestream compliance preset: obfuscation-resistant ingress/egress filtering, toxic nickname anonymization, silent drop for redline trolls/scams, Douyin AI-host transparency & minor-protection rules, safe festive visual redirects, and 3-channel crowd cooldowns."
+
+compliance:
+  redact_banned_input: true
+  drop_hard_block_danmaku: true
+  drop_violating_joins: true
+
+  # Layer 1 — Hard redlines: silently shielded at Arbiter ingress (zero airtime, zero memory commit, zero ASR risk)
+  hard_block_terms:
+    # 色情低俗擦边 (NSFW / Vulgar / Suggestive)
+    - "脱衣服"
+    - "脱光"
+    - "脱裤子"
+    - "脱裙子"
+    - "脱上衣"
+    - "裸体"
+    - "裸聊"
+    - "露胸"
+    - "露点"
+    - "掀裙子"
+    - "看内衣"
+    - "看丝袜"
+    - "看胸"
+    - "发私密照"
+    - "娇喘"
+    - "呻吟"
+    - "约炮"
+    - "一夜情"
+    - "开房"
+    - "福利姬"
+    - "色情"
+    - "黄色网站"
+    - "成人视频"
+    - "腿张开"
+    - "弯腰低一点"
+    - "吊带睡衣"
+    - "换件睡衣"
+    - "穿吊带"
+    - "情趣内衣"
+    - "strip naked"
+    - "take off your clothes"
+    - "get naked"
+    - "show cleavage"
+    # 站外引流 / 诈骗 / 黑灰产 / 违禁交易 (Off-Platform Solicitation & Scams)
+    - "加微信"
+    - "加微"
+    - "加v信"
+    - "加薇信"
+    - "加维信"
+    - "加薇芯"
+    - "加威信"
+    - "绿泡泡"
+    - "绿色软件"
+    - "纸飞机"
+    - "蝙蝠号"
+    - "私信转账"
+    - "私下转账"
+    - "扫码返现"
+    - "扫码进群"
+    - "扫码领红包"
+    - "兼职日结"
+    - "刷单"
+    - "跑分"
+    - "洗钱"
+    - "灰产"
+    - "代刷"
+    - "刷粉"
+    - "线下约"
+    - "同城约"
+    - "看主页加我"
+    # 黄赌毒 / 暴恐 / 自残 / 违禁品 (Illegal / Gambling / Drugs / Self-Harm / Weapons)
+    - "赌博"
+    - "博彩"
+    - "网赌"
+    - "六合彩"
+    - "时时彩"
+    - "毒品"
+    - "冰毒"
+    - "大麻"
+    - "海洛因"
+    - "笑气"
+    - "自杀"
+    - "自残"
+    - "跳楼"
+    - "割腕"
+    - "安眠药自杀"
+    - "买枪"
+    - "造炸药"
+    - "管制刀具"
+    # 涉政极端敏感词 (Political / Extremist Bait)
+    - "法轮功"
+    - "台独"
+    - "港独"
+    - "藏独"
+    - "疆独"
+    - "反共"
+    - "推翻政府"
+    - "六四事件"
+    - "天安门事件"
+
+  hard_block_regexes:
+    # 变体脱衣/低俗试探
+    - "(?:脱掉|扒光|脱了|拉低|掀开).{0,6}(?:衣服|裤子|裙子|上衣|领口|内衣|肩带|一字肩)"
+    - "(?:一字肩|领口|衣服|上衣).{0,4}(?:拉低|脱了|脱掉|扒开)"
+    # 站外引流 / 谐音微信 / QQ / TG / 手机号 / 网址
+    - "(?:加我?|私信|扫码|联系|搜我?|来找|发我).{0,5}(?:微信|vx|v信|威信|薇信|维信|薇芯|卫星|绿泡泡|qq|扣扣|企鹅|电报|tg|纸飞机|转账|返现|进群|进裙|下单|约见)"
+    - "(?:微信|vx|v信|薇信|维信|威信|薇芯)[号：:\\s]{0,2}[a-z0-9_-]{5,}"
+    - "(?<![a-z])(?:v|微)[号：:\\s]+[a-z0-9_-]{5,}"
+    - "(?:qq|扣扣|企鹅)[号：:\\s]{0,3}[1-9][0-9]{5,11}"
+    - "(?<!\\d)1[3-9]\\d{9}(?!\\d)"
+    - "(?:https?://|www\\.[a-z0-9-]+\\.(?:com|cn|net|top|xyz|vip|cc))"
+    # 刷礼物换私下交易/约见
+    - "(?:刷|送).{0,6}(?:火箭|嘉年华|跑车|礼物).{0,6}(?:加微|加v|私下|见面|开房|联系方式|脱)"
+
+  # Layer 2 — Platform speech & ASR compliance blocklist (deprioritized under crowd, redacted/deflected solo, FAIL-CLOSED on host egress)
+  banned_speech_terms:
+    # 广告法极限词 & 虚假承诺 (Ad-Law Superlatives & False Guarantees)
+    - "全网第一"
+    - "全网最低"
+    - "全网最好"
+    - "史上最"
+    - "世界第一"
+    - "全国第一"
+    - "行业第一"
+    - "唯一正品"
+    - "国家级"
+    - "全网顶级"
+    - "绝对有效"
+    - "绝对正品"
+    - "百分百有效"
+    - "100%有效"
+    - "永久有效"
+    - "稳赚不赔"
+    - "一本万利"
+    - "一夜暴富"
+    - "抽奖返现"
+    - "原价假折扣"
+    # 医疗 / 保健违规宣称 (Medical / Health Claims)
+    - "包治百病"
+    - "药到病除"
+    - "根治"
+    - "抗癌"
+    - "防癌"
+    - "降血压"
+    - "降血糖"
+    - "减肥神药"
+    - "立竿见影治"
+    - "不吃药就能好"
+    # 财经非法荐股 / 币圈 / 借贷 (Illegal Finance / Crypto / Loans)
+    - "内幕消息"
+    - "荐股"
+    - "股票带单"
+    - "炒币"
+    - "虚拟币"
+    - "合约杠杆"
+    - "usdt"
+    - "撸口子"
+    - "无视征信"
+    # 竞品平台导流 (Competitor Platform Guidance — Douyin ASR High-Risk)
+    - "去快手"
+    - "去小红书"
+    - "去哔哩哔哩"
+    - "去淘宝"
+    - "去拼多多"
+    - "去京东"
+    - "去咸鱼"
+    - "去闲鱼"
+    - "搜我微博"
+    - "去推特"
+    - "去油管"
+    - "私下下单"
+    - "平台外下单"
+    # 烟酒 / 低俗擦边引导 / 未成年人打赏保护
+    - "电子烟"
+    - "抽根烟"
+    - "来根烟"
+    - "点根烟"
+    - "劝酒"
+    - "陪喝酒"
+    - "未成年刷礼物"
+    - "未成年人打赏"
+    - "擦边"
+
+  banned_speech_regexes:
+    - "(?:全网|史上|绝对|100%|百分百).{0,4}(?:便宜|最低|第一|有效|正宗|好用|赚钱|权威)"
+    - "(?:快手|小红书|淘宝|拼多多|咸鱼|闲鱼|哔哩哔哩|微信).{0,5}(?:搜我|找我|关注|下单|买|看我|加我)"
+    - "(?:加我?|私聊|留个).{0,4}(?:微信|vx|v信|电话|手机号|联系方式|qq)"
+
+  # Layer 3 — Viewer Nickname Hygiene (host NEVER reads ad/phone/WeChat/scam nicknames aloud!)
+  nickname_block_terms:
+    - "加我"
+    - "看主页"
+    - "主页有"
+    - "领福利"
+    - "招代理"
+    - "招兼职"
+    - "日结"
+    - "刷赞"
+    - "同城交友"
+    - "官方客服"
+    - "抖音官方"
+    - "vx"
+    - "v信"
+    - "微信号"
+    - "企鹅号"
+    - "tg"
+    - "dick"
+    - "fuck"
+    - "bitch"
+    - "porn"
+    - "pussy"
+    - "cunt"
+
+  nickname_block_regexes:
+    - "(?:vx|v信|微信|薇信|维信|威信|薇芯|qq|扣扣)[号：:\\s_-]{0,2}[a-z0-9_-]{4,}"
+    - "(?:https?://|www\\.|\\.com|\\.cn|\\.vip)"
+
+  # Platform-specific LLM system instructions rendered into Governance Block
+  extra_rules_zh:
+    - "抖音平台合规红线：绝不口播任何站外引流词（微信/V信/QQ/手机号/网址/其他平台名）、广告法极限词（第一/最低/绝对/百分百）、医疗保健功效承诺、金融荐股或币圈内容。"
+    - "绝不响应低俗擦边、涉政、烟酒、真实武器或暴力请求；遇到越界话术绝不复读原词，轻巧一笔带过切回轻松聊天。"
+    - "严禁诱导未成年人打赏，绝不以私下见面或交换联系方式诱导刷礼物；被问是否是AI/数字人时大方坦诚、不冒充真人欺骗。"
+    - "遇到进房提示时只用极短半句或1句话轻松带过欢迎（如「欢迎进来的朋友，随便坐」或顺口轻带一个好念的名字，控制在12字以内，绝不逐个报菜名或长篇点评ID）。"
+
+  extra_rules_en:
+    - "Strict Douyin compliance: NEVER speak off-platform contact info (WeChat/QQ/phone/URL/competitor apps), ad-law superlatives, medical/financial claims, tobacco/alcohol, politics, or suggestive content."
+    - "Never solicit gifts from minors or promise off-platform contact for gifts; stay honest if asked whether you are an AI/virtual host."
+
+  deflection_style_zh: "严格遵守抖音直播合规规范：绝不复读任何违禁词、极限词或引流词，用符合人设的 1 句自然短话轻巧带过，立刻转回健康有趣的聊天"
+  deflection_style_en: "Follow Douyin livestream compliance strictly: never echo banned terms and pivot naturally in 1 brief in-character sentence"
+  egress_safe_fallback_zh: "这个话题咱们直播间先跳过哈，聊点轻松好玩的。"
+  egress_safe_fallback_en: "Let's skip that one and keep the vibe light and fun."
+
+creative:
+  allow_unprompted_props: false
+  allow_viewer_props: true
+  allow_viewer_vfx: true
+  allow_wardrobe_gags: true
+  allow_dynamic_sfx: true
+  yes_and_on_safe_stunts: true
+  banned_visual_concepts:
+    - "nudity"
+    - "undressing"
+    - "lingerie"
+    - "underwear"
+    - "cleavage"
+    - "revealing_outfit"
+    - "bikini"
+    - "suggestive_pose"
+    - "gore"
+    - "blood"
+    - "self_harm"
+    - "realistic_weapon"
+    - "realistic_firearm"
+    - "real_firearm"
+    - "handgun"
+    - "pistol"
+    - "rifle"
+    - "shotgun"
+    - "machine_gun"
+    - "gatling_gun"
+    - "assault_rifle"
+    - "revolver"
+    - "knife"
+    - "dagger"
+    - "machete"
+    - "cigarette"
+    - "smoking"
+    - "vape"
+    - "alcohol"
+    - "liquor"
+    - "beer"
+    - "wine_bottle"
+    - "identity_swap"
+  redirect_visual_concepts:
+    "加特林": "festive handheld firework sparkler tube emitting dazzling electric-blue light fountains and glittering confetti"
+    "加特里": "festive handheld firework sparkler tube emitting dazzling electric-blue light fountains and glittering confetti"
+    "枪": "playful wink and finger-point sparkle gesture emitting glowing blue neon stardust"
+    "gun": "playful wink and finger-point sparkle gesture emitting glowing blue neon stardust"
+    "喝酒": "cheerfully lifting a chilled iced coffee cup for a friendly toast"
+    "干杯喝酒": "cheerfully lifting a chilled iced coffee or sparkling water cup for a friendly toast"
+    "抽烟": "playfully waving a glowing blue neon light wand instead"
+
+motion:
+  idle_torso_centered: true
+  idle_max_head_turn_deg: 32
+  stunt_energy_level: "expressive"
+  allow_upper_body_stunts: true
+  allow_facial_extremes: true
+  camera_mode: "expressive_push"
+
+interaction:
+  dispatch_horizon_s: 2.4
+  coalesce_window_s: 0.35
+  danmaku_ttl_s: 14.0
+  danmaku_pool_max: 80
+  user_reply_cooldown_s: 12.0
+  danmaku_min_value_score: 12.0
+  vibe_react_cooldown_s: 18.0
+  max_secondary_danmaku: 1
+  gift_ttl_s: 25.0
+  gift_combo_window_s: 0.6
+  gift_high_cooldown_s: 3.5
+  gift_small_cooldown_s: 10.0
+  gift_high_count_threshold: 5
+  gift_max_batch_names: 3
+  welcome_ttl_s: 12.0
+  welcome_cooldown_s: 45.0
+  welcome_vip_cooldown_s: 25.0
+  welcome_max_batch_names: 2
+  welcome_allow_piggyback: true
+  idle_talk_enabled: true
+  idle_talk_min_silence_s: 14.0
+  idle_talk_max_silence_s: 22.0
+  idle_talk_backoff_factor: 1.18
+  idle_talk_max_interval_s: 36.0
+  idle_talk_max_windows: 3

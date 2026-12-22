@@ -42,11 +42,39 @@ BUCKET_SPECS: dict[str, dict[str, int]] = {
     "544p_16x9": {"width": 960, "height": 544, "lh": 34, "lw": 60, "short_edge": 544, "max_pixels": 522240},
     "768p_3x4":  {"width": 768, "height": 1024, "lh": 64, "lw": 48, "short_edge": 768, "max_pixels": 1032192},
     "768p_4x3":  {"width": 1024, "height": 768, "lh": 48, "lw": 64, "short_edge": 768, "max_pixels": 1032192},
+    "768p_3x2":  {"width": 1152, "height": 768, "lh": 48, "lw": 72, "short_edge": 768, "max_pixels": 1032192},
+    "768p_2x3":  {"width": 768, "height": 1152, "lh": 72, "lw": 48, "short_edge": 768, "max_pixels": 1032192},
     "768p_1x1":  {"width": 768, "height": 768,  "lh": 48, "lw": 48, "short_edge": 768, "max_pixels": 1032192},
     "768p_21x9": {"width": 1536, "height": 672, "lh": 42, "lw": 96, "short_edge": 768, "max_pixels": 1032192},
     "1080p_9x16": {"width": 1056, "height": 1920, "lh": 120, "lw": 66, "short_edge": 1056, "max_pixels": 2027520},
     "1080p_16x9": {"width": 1920, "height": 1056, "lh": 66, "lw": 120, "short_edge": 1056, "max_pixels": 2027520},
 }
+
+
+def vfx_1080p_geometry(width: int, height: int) -> tuple[int, int, int, int]:
+    """Map any requested aspect ratio `(width, height)` to fast `640`-class render -> `1080`-class VFX SR output.
+
+    Returns `(render_w, render_h, out_w, out_h)` where render dims are divisible by 32 (~<=737k px)
+    so `T=27/T=22` sparse live stays realtime across 9:16, 2:3, 3:4, 1:1, 4:3, 3:2, 16:9, and 21:9.
+    """
+    w = max(1, int(width))
+    h = max(1, int(height))
+    r = w / h
+    if r < 0.63:
+        return (640, 1152, 1080, 1920)   # 9:16
+    if r < 0.71:
+        return (640, 960, 1080, 1620)    # 2:3
+    if r < 0.88:
+        return (640, 864, 1080, 1440)    # 3:4
+    if r <= 1.14:
+        return (768, 768, 1080, 1080)    # 1:1
+    if r <= 1.42:
+        return (864, 640, 1440, 1080)    # 4:3
+    if r <= 1.62:
+        return (960, 640, 1620, 1080)    # 3:2
+    if r <= 2.00:
+        return (1152, 640, 1920, 1080)   # 16:9
+    return (1280, 544, 2520, 1080)       # 21:9
 
 DEFAULT_REPO_ROOT = REPO_ROOT
 DEFAULT_RELEASE_CKPT = resolve_adapter_dir()
@@ -118,6 +146,7 @@ class PathsConfig:
     h3_int8c_dir: str = ""
     h3_lora_path: str = "./checkpoints/release_v1"
     h3_upscaler_path: str = "./models/lbh_upscaler_2d.safetensors"
+    h3_span_path: str = "./models/span_2x_nomosuni.safetensors"
     realita_model_dir: str = "./models/SenseNova-Realita"
     realita_nvfp4_dir: str = "./models/SenseNova-Realita-NVFP4"
     kernel_build_dir: str = "./build"
@@ -164,6 +193,11 @@ class PathsConfig:
     def upscaler_path(self) -> Path:
         return _resolve_repo_path(self.h3_upscaler_path)
 
+    def h3_span_file(self) -> Path:
+        from .upscale_span import resolve_span_weights_path
+
+        return resolve_span_weights_path(self.h3_span_path or None)
+
     def realita_model_path(self) -> Path:
         return _resolve_repo_path(self.realita_model_dir)
 
@@ -188,18 +222,22 @@ class EngineConfig:
     backend: str = "h3"  # "h3" | "realita"
     gpus: int = 8
     host: str = "chloe_neon_en_female"
-    profile: str = "768p_9x16_rt"
-    width: int = 768
-    height: int = 1344
+    profile: str = "1080p_9x16_vfx"
+    width: int = 640
+    height: int = 1152
+    output_width: int = 1080
+    output_height: int = 1920
+    sr_model: str = "nvvfx_vsr"  # "" | "span_2x" | "nvvfx_vsr"
+    sr_quality: str = "HIGHBITRATE_ULTRA"
     ref_image: str = ""
     ref_audio: str = ""
     prefix_pt: str = ""
-    target_text_tokens: int = 1536
-    latent_frames: int = 37
-    idle_latent_frames: int = 37
+    target_text_tokens: int = 1408
+    latent_frames: int = 27
+    idle_latent_frames: int = 22
     num_windows: int = 0
     pace_realtime: bool = True
-    lead_s: float = 0.65
+    lead_s: float = 0.68
     idle_abort: bool = True
     seed: int = 88000
 
@@ -236,11 +274,14 @@ class AudioConfig:
 class AgentConfig:
     enabled: bool = True
     mode: str = "passive"
+    governance_preset: str = "douyin_live"
     llm_base_url: str = "https://api.openai.com/v1"
     llm_model: str = "gpt-4o-mini"
     llm_api_key: str = ""
-    llm_timeout_s: float = 10.0
+    llm_thinking: str = "off"
+    llm_timeout_s: float = 8.5
     max_retries: int = 2
+    hyperparams: dict[str, Any] = field(default_factory=dict)
 
     @property
     def llm_chat_completions_url(self) -> str:
@@ -265,6 +306,9 @@ class EncoderConfig:
     aq_strength: int = 6
     audio_bitrate: str = "192k"
     deband: bool = False
+    target_fps: int = 24
+    ofa_grid: int = 2
+    ofa_perf_level: int = 1
 
 
 @dataclass

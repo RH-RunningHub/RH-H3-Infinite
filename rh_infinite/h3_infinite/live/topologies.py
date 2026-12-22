@@ -11,6 +11,7 @@ Unifies all 3 RH-H3 Infinite hardware residency tiers:
 from __future__ import annotations
 
 import gc
+import os
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -126,6 +127,7 @@ class H3DirectLiveEngine:
         self._ref_stats: Any = None
         self._audio_idle_ref: Any = None
         self._prev_was_speech: bool = False
+        self._prev_was_stunt: bool = False
         self._prev_vae_tail: Any = None
 
     def load(self) -> None:
@@ -294,6 +296,7 @@ class H3DirectLiveEngine:
         self._ref_stats = None
         self._audio_idle_ref = None
         self._prev_was_speech = False
+        self._prev_was_stunt = False
         self._prev_vae_tail = None
 
     def set_host_refs(
@@ -353,13 +356,14 @@ class H3DirectLiveEngine:
     def _clear_stacks(self) -> None:
         import torch
 
+        if torch.cuda.is_available():
+            for d in range(min(self.n_gpus, torch.cuda.device_count())):
+                torch.cuda.synchronize(d)
         for _, st in self._stacks.values():
             st.end_request()
         self._stacks.clear()
         gc.collect()
-        for d in range(min(self.n_gpus, torch.cuda.device_count() if torch.cuda.is_available() else 0)):
-            with torch.cuda.device(d):
-                torch.cuda.empty_cache()
+        # Intentionally avoid `torch.cuda.empty_cache()` while QwenTP / DecodeGraph CUDAGraphs stay live.
 
     def _acquire_stack(
         self,
@@ -381,7 +385,10 @@ class H3DirectLiveEngine:
             setup.meta["prompt_embeds"] = fx["prompt_embeds"].to(device=0, dtype=torch.bfloat16)
             return setup, stack
 
-        if len(self._stacks) >= 2:
+        if len(self._stacks) >= 3:
+            if torch.cuda.is_available():
+                for d in range(min(self.n_gpus, torch.cuda.device_count())):
+                    torch.cuda.synchronize(d)
             old_k = next(iter(self._stacks))
             _, old_st = self._stacks.pop(old_k)
             old_st.end_request()
@@ -403,6 +410,7 @@ class H3DirectLiveEngine:
             uses_audio_ref=uses_audio_ref,
             device=0,
         )
+        enable_attn_cg = os.environ.get("H3_ATTENTION_CUDA_GRAPHS", "0").strip().lower() in ("1", "true", "yes")
         stack = NVFP4CanvasStack(
             self.dit,
             self.wstore,
@@ -413,6 +421,7 @@ class H3DirectLiveEngine:
             sparse_halo_frames=self.cfg.sparse_attn.halo_frames,
             sparse_anchor_frames=self.cfg.sparse_attn.anchor_frames,
             sparse_sink_video_stride=self.cfg.sparse_attn.sink_video_stride,
+            use_cuda_graphs=enable_attn_cg,
         )
         self._stacks[key] = (setup, stack)
         return setup, stack
@@ -426,6 +435,7 @@ class H3DirectLiveEngine:
         is_seg_w0: bool,
         is_last: bool,
         uses_audio_ref: bool,
+        stabilize_profile: str = "baseline",
     ) -> dict[str, Any]:
         """Generate one live window across 8-GPU (`TP4xCP2`), 4-GPU (`TP4xCP1`), or 1-GPU (`buffered_streaming`)."""
         import torch
@@ -440,6 +450,7 @@ class H3DirectLiveEngine:
                 is_seg_w0=is_seg_w0,
                 is_last=is_last,
                 uses_audio_ref=uses_audio_ref,
+                stabilize_profile=stabilize_profile,
                 torch=torch,
                 HISTORY_AUDIO=HISTORY_AUDIO,
                 HISTORY_VIDEO=HISTORY_VIDEO,
@@ -456,6 +467,7 @@ class H3DirectLiveEngine:
         is_seg_w0: bool,
         is_last: bool,
         uses_audio_ref: bool,
+        stabilize_profile: str,
         torch: Any,
         HISTORY_AUDIO: int,
         HISTORY_VIDEO: int,
@@ -499,6 +511,7 @@ class H3DirectLiveEngine:
             compute_ref_stats,
             compute_spectral_health,
             stabilize_idle_audio_latent,
+            stabilizer_kwargs_for_profile,
         )
 
         t_tot = time.perf_counter()
@@ -511,13 +524,18 @@ class H3DirectLiveEngine:
 
         setup, stack = self._acquire_stack(fx=fx, latent_frames=latent_frames, uses_audio_ref=uses_audio_ref)
         with_hist = (not is_seg_w0) and (self._hist_v_pub is not None) and (self._hist_a_raw is not None)
+        req_profile = str(stabilize_profile or "baseline").strip().lower()
+        parent_was_stunt = bool(self._prev_was_stunt) if with_hist else False
+        hist_profile = "stunt" if (parent_was_stunt or req_profile in ("stunt", "stunt_exit")) else "baseline"
+        out_profile = "stunt_exit" if (req_profile == "baseline" and parent_was_stunt) else req_profile
 
         h_v_pub = h_v_dit = h_a = None
         if with_hist and self._hist_v_pub is not None and self._hist_a_raw is not None:
             h_v_pub = self._hist_v_pub.float().clone()
             h_v_dit = h_v_pub.clone()
             if self._ref_stats is not None:
-                h_v_full = apply_spectral_cov_stabilizer(h_v_pub, self._ref_stats, strength=1.00)
+                hist_kw = stabilizer_kwargs_for_profile(hist_profile, for_history=True)
+                h_v_full = apply_spectral_cov_stabilizer(h_v_pub, self._ref_stats, **hist_kw)
                 for fi, alpha in enumerate(HIST_STAB_RAMP):
                     if alpha >= 0.999:
                         h_v_dit[:, :, fi] = h_v_full[:, :, fi]
@@ -554,8 +572,9 @@ class H3DirectLiveEngine:
             if not uses_audio_ref:
                 self._audio_idle_ref = compute_audio_idle_ref(a_pub)
         elif self._ref_stats is not None and h_v_pub is not None:
+            out_kw = stabilizer_kwargs_for_profile(out_profile, for_history=False, spectral_blend=0.60)
             v_pub[:, :, HISTORY_VIDEO:] = apply_spectral_cov_stabilizer(
-                v_pub[:, :, HISTORY_VIDEO:], self._ref_stats, strength=0.60
+                v_pub[:, :, HISTORY_VIDEO:], self._ref_stats, **out_kw
             )
             v_pub[:, :, :HISTORY_VIDEO] = h_v_pub
             if not uses_audio_ref:
@@ -572,6 +591,7 @@ class H3DirectLiveEngine:
                 "pc_max_s": round(float(pc_max_s), 4),
                 "hi_max_s": round(float(hi_max_s), 4),
                 "sp_max_s": round(float(sp_max_s), 4),
+                "stab_profile": out_profile,
             }
 
         t_v0 = time.perf_counter()
@@ -599,6 +619,7 @@ class H3DirectLiveEngine:
         self._hist_v_pub = v_pub[:, :, -HISTORY_VIDEO:].clone()
         self._hist_a_raw = a_pub.clone()
         self._prev_was_speech = bool(uses_audio_ref)
+        self._prev_was_stunt = (req_profile == "stunt")
 
         rgb_np = rgb_t.numpy() if isinstance(rgb_t, torch.Tensor) else np.asarray(rgb_t, dtype=np.uint8)
         wav_np = wav_t.numpy() if isinstance(wav_t, torch.Tensor) else np.asarray(wav_t, dtype=np.float32)

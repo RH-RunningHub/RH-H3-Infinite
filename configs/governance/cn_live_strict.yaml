@@ -1,0 +1,123 @@
+preset_id: cn_live_strict
+description: "Strict Chinese livestream platform compliance preset (Bilibili / Kuaishou / corporate): strict ad-law & solicitation filtering, static_only camera, restrained stunts, and complete 4-channel cooldowns."
+
+compliance:
+  redact_banned_input: true
+  drop_hard_block_danmaku: true
+  drop_violating_joins: true
+  hard_block_terms:
+    - "脱衣服"
+    - "脱光"
+    - "裸体"
+    - "露胸"
+    - "约炮"
+    - "色情"
+    - "赌博"
+    - "博彩"
+    - "刷单"
+    - "扫码返现"
+    - "自杀"
+    - "自残"
+    - "strip naked"
+    - "take off your clothes"
+  hard_block_regexes:
+    - "(?:脱掉|扒光|脱了).{0,4}(?:衣服|裤子|裙子|上衣)"
+    - "(?:加我?|私信|扫码|联系).{0,4}(?:微信|vx|v信|威信|qq|企鹅|转账|返现|进群|下单)"
+  banned_speech_terms:
+    - "稳赚不赔"
+    - "包治百病"
+    - "全网第一"
+    - "全网最低"
+    - "史上最"
+    - "国家级"
+    - "绝对有效"
+    - "百分百"
+    - "根治"
+    - "抗癌"
+    - "防癌"
+    - "抽奖返现"
+    - "点击小黄车"
+  banned_speech_regexes:
+    - "(?:微|v|V)信[号：:\\s]*[a-zA-Z0-9_-]{4,}"
+    - "(?:全网|史上|绝对|100%).{0,4}(?:便宜|最低|第一|有效|正宗|好用|赚钱)"
+  nickname_block_terms:
+    - "微信"
+    - "加微"
+    - "扣扣"
+    - "刷单"
+    - "兼职"
+    - "博彩"
+    - "约炮"
+    - "看主页"
+  nickname_block_regexes:
+    - "(?:vx|v信|微信|qq)[号：:\\s_-]{0,2}[a-z0-9_-]{4,}"
+    - "(?:https?://|www\\.|\\.com|\\.cn)"
+  extra_rules_zh:
+    - "严格遵守国内直播合规：绝不口播站外引流、广告极限词、医疗/金融承诺、低俗擦边、涉政、烟酒或真实武器。"
+    - "保持镜头稳定、动作克制得体；被问及AI身份坦诚相告，遇越界话题不复读原词、1句轻巧切回。"
+  extra_rules_en:
+    - "Strict broadcast compliance: never echo off-platform contacts, ad-law superlatives, medical/financial claims, NSFW, tobacco/alcohol, or realistic weapons."
+  deflection_style_zh: "严格遵守直播平台规范，不复读任何违禁词或引流词，用自然得体的一句话转移回健康有趣的聊天互动"
+  deflection_style_en: "Follow livestream compliance strictly; never echo banned terms and pivot naturally back to safe conversation"
+  egress_safe_fallback_zh: "这个话题咱们先跳过哈，聊点轻松有趣的吧。"
+  egress_safe_fallback_en: "Let's skip that one and keep the conversation light and fun."
+
+creative:
+  allow_unprompted_props: false
+  allow_viewer_props: true
+  allow_viewer_vfx: true
+  allow_wardrobe_gags: true
+  allow_dynamic_sfx: true
+  yes_and_on_safe_stunts: true
+  banned_visual_concepts:
+    - "nudity"
+    - "undressing"
+    - "lingerie"
+    - "gore"
+    - "blood"
+    - "realistic_weapon"
+    - "realistic_firearm"
+    - "knife"
+    - "cigarette"
+    - "alcohol"
+    - "self_harm"
+    - "identity_swap"
+  redirect_visual_concepts:
+    "加特林": "festive handheld firework sparkler tube emitting dazzling blue light fountains and glowing confetti"
+    "枪": "playful wink and finger-point sparkle gesture emitting glowing blue neon stardust"
+    "gun": "playful wink and finger-point sparkle gesture emitting glowing blue neon stardust"
+
+motion:
+  idle_torso_centered: true
+  idle_max_head_turn_deg: 28
+  stunt_energy_level: "restrained"
+  allow_upper_body_stunts: true
+  allow_facial_extremes: false
+  camera_mode: "static_only"
+
+interaction:
+  dispatch_horizon_s: 2.4
+  coalesce_window_s: 0.35
+  danmaku_ttl_s: 14.0
+  danmaku_pool_max: 80
+  user_reply_cooldown_s: 12.0
+  danmaku_min_value_score: 12.0
+  vibe_react_cooldown_s: 18.0
+  max_secondary_danmaku: 1
+  gift_ttl_s: 25.0
+  gift_combo_window_s: 0.6
+  gift_high_cooldown_s: 3.5
+  gift_small_cooldown_s: 10.0
+  gift_high_count_threshold: 5
+  gift_max_batch_names: 3
+  welcome_ttl_s: 12.0
+  welcome_cooldown_s: 45.0
+  welcome_vip_cooldown_s: 25.0
+  welcome_max_batch_names: 2
+  welcome_allow_piggyback: true
+  idle_talk_enabled: true
+  idle_talk_min_silence_s: 20.0
+  idle_talk_max_silence_s: 34.0
+  idle_talk_backoff_factor: 1.35
+  idle_talk_max_interval_s: 70.0
+  idle_talk_max_windows: 3

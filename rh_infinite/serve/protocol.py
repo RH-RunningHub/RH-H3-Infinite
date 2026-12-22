@@ -17,12 +17,12 @@ from pydantic import BaseModel, Field, field_validator
 _LINUX_DEV_SHM = Path("/dev/shm") if (sys.platform.startswith("linux") and Path("/dev/shm").is_dir()) else None
 _INPROC_POOLED_SHM: set[str] = set()
 
-# Official MiniMax-H3 Ref2VA limits (verified from MiniMaxH3Ref2VASetupStep)
+# Official MiniMax-H3 Ref2VA limits (unified with `rh_infinite.h3_infinite.core.omni_ref`)
 MAX_IMAGE_REFS: int = 9
 MAX_VIDEO_REFS: int = 3
 MAX_AUDIO_REFS: int = 3
 MAX_TOTAL_REFS: int = 12
-VALID_LATENT_FRAMES: tuple[int, ...] = (17, 22, 27, 32, 37)
+VALID_LATENT_FRAMES: tuple[int, ...] = (17, 22, 27, 32, 37, 42)
 
 DEFAULT_MODEL_SERVER_HOST: str = "127.0.0.1"
 DEFAULT_MODEL_SERVER_PORT: int = 7870
@@ -253,14 +253,29 @@ class ShmZeroCopyReader:
                     pass
                 cached = None
             if cached is None:
-                fd = os.open(str(p), os.O_RDWR)
+                fd = os.open(str(p), os.O_RDONLY)
                 try:
-                    mm = mmap.mmap(fd, st.st_size, access=mmap.ACCESS_WRITE)
+                    mm = mmap.mmap(fd, st.st_size, access=mmap.ACCESS_READ)
                 except Exception:
                     os.close(fd)
                     raise
                 cached = (st.st_ino, fd, mm)
                 self._linux_views[spec.name] = cached
+                # Evict stale views from prior server epochs so unlinked SHM pages never accumulate.
+                if len(self._linux_views) > 16:
+                    for old_name in list(self._linux_views.keys()):
+                        if len(self._linux_views) <= 16:
+                            break
+                        if old_name != spec.name and not (_LINUX_DEV_SHM / old_name).exists():
+                            _, old_fd, old_mm = self._linux_views.pop(old_name)
+                            try:
+                                old_mm.close()
+                            except Exception:
+                                pass
+                            try:
+                                os.close(old_fd)
+                            except Exception:
+                                pass
             _, _, mm = cached
             return np.ndarray(tuple(spec.shape), dtype=np.dtype(spec.dtype), buffer=mm, offset=0)
 
@@ -418,6 +433,7 @@ class StabilizeConfig(BaseModel):
     spectral_blend: float = 0.0
     is_idle: bool = False
     is_quiet_hold: bool = False
+    profile: Literal["baseline", "stunt", "stunt_exit", "ref2_steady"] = "baseline"
     apply_deflicker: bool = True
     deflicker_reset: bool = False
 

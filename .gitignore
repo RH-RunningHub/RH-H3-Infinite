@@ -11,6 +11,7 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
+.gitnexus/
 .venv/
 venv/
 dist/
@@ -38,7 +39,7 @@ outputs/
 *.bin
 *.ckpt
 
-# Large media artifacts (keep compressed starter voice WAVs in examples/assets/)
+# Large media artifacts (keep compressed starter voice WAVs referenced by built-in hosts)
 *.mp4
 *.mov
 *.mkv
@@ -49,3 +50,9 @@ outputs/
 *.mp3
 *.flac
 !examples/assets/*.wav
+!assets/voices/kai_zh.wav
+!assets/voices/leo_en.wav
+!assets/voices/linxi_yujie_zh.wav
+!assets/voices/marcus_en.wav
+!assets/voices/mika_zh.wav
+!assets/voices/yujie_warm_zh.wav

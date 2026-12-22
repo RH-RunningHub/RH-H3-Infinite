@@ -95,10 +95,16 @@ def get_llm_env() -> dict[str, str]:
         or os.environ.get("LLM_MODEL")
         or "gpt-4o-mini"
     ).strip()
+    thinking = (
+        os.environ.get("H3_LLM_THINKING")
+        or os.environ.get("LLM_THINKING")
+        or "off"
+    ).strip().lower()
     return {
         "api_key": api_key,
         "base_url": base_url,
         "model": model,
+        "thinking": thinking,
     }
 
 

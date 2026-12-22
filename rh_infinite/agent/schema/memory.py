@@ -1,104 +1,100 @@
-"""Transactional 4-tier memory schemas (`rh_infinite/agent/schema/memory.py`)."""
+"""Lightweight Transactional Memory Schema (`rh_infinite/agent/schema/memory.py`).
+
+Clean, bounded L1/L2/L3 dataclasses (zero write-only dead fields, language-aware defaults).
+"""
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, field
-
-
-@dataclass(frozen=True)
-class CommittedRecord:
-    """Single immutable record that has TRULY aired or been received in the live room."""
-
-    seq: int
-    t_s: float
-    speaker: str       # "host" | "viewer" | "gift" | "quiet" | "join"
-    text: str
-    user_id: str = ""
-    nickname: str = ""
-    topic: str = ""
-    window_id: int = -1
-    action: str = ""
+from typing import Any
 
 
 @dataclass
 class EpisodeRecord:
-    """Mid-term consolidated show segment (prevents 1-3h anecdote repetition & enables callbacks)."""
+    """Compact topic episode record for L2 conversational continuity."""
 
     episode_id: int
     topic: str
-    gist: str
-    anecdotes: list[str] = field(default_factory=list)
-    entities: set[str] = field(default_factory=set)
-    t_start: float = 0.0
-    t_end: float = 0.0
-    beats: int = 1
-    status: str = "active"  # "active" | "completed" | "paused"
+    kind: str = "chat"              # "chat" | "gift" | "idle_talk" | "welcome"
+    start_s: float = 0.0
+    end_s: float = 0.0
+    beats: int = 0
+    gist: str = ""
+    closed: bool = False
 
 
 @dataclass
 class ViewerProfile:
-    """Per-viewer relationship & preference profile keyed by `user_id` (1-to-Many audience!)."""
+    """Bounded per-viewer L3 memory feeding compact `[ViewerCtx]` into WindowBrain."""
 
     user_id: str
     nickname: str
-    first_seen_s: float = 0.0
-    last_seen_s: float = 0.0
-    message_count: int = 0
-    gift_count: int = 0
+    visits: int = 1
+    first_seen_ts: float = field(default_factory=time.time)
+    last_seen_ts: float = field(default_factory=time.time)
+    total_messages: int = 0
+    total_gifts: int = 0
     gift_history: list[str] = field(default_factory=list)
-    facts: list[str] = field(default_factory=list)
     recent_messages: list[str] = field(default_factory=list)
-    is_returning_fan: bool = False
+    facts: list[str] = field(default_factory=list)
 
-    def to_dict(self) -> dict:
+    @property
+    def is_returning_fan(self) -> bool:
+        return self.visits >= 2 or self.total_messages >= 2 or self.total_gifts >= 1
+
+    def compact_ctx_tag(self, *, is_en: bool = False) -> str:
+        """Compact 1-line viewer hint injected ONLY when genuinely informative (zero noise)."""
+        bits: list[str] = []
+        if self.total_gifts >= 1 and self.gift_history:
+            last_g = self.gift_history[-1]
+            bits.append(f"gifted {last_g} ({self.total_gifts}x)" if is_en else f"送过{last_g}({self.total_gifts}次)")
+        elif self.total_messages >= 3:
+            bits.append(f"regular({self.total_messages} msgs)" if is_en else f"老粉(互动{self.total_messages}次)")
+        if self.facts:
+            bits.append(self.facts[-1][:28])
+        if not bits:
+            return ""
+        return (" | ".join(bits)) if is_en else ("·".join(bits))
+
+    def to_dict(self) -> dict[str, Any]:
         return {
             "user_id": self.user_id,
             "nickname": self.nickname,
-            "first_seen_s": self.first_seen_s,
-            "last_seen_s": self.last_seen_s,
-            "message_count": self.message_count,
-            "gift_count": self.gift_count,
-            "gift_history": self.gift_history[-12:],
-            "facts": self.facts[-8:],
+            "visits": self.visits,
+            "first_seen_ts": self.first_seen_ts,
+            "last_seen_ts": self.last_seen_ts,
+            "total_messages": self.total_messages,
+            "total_gifts": self.total_gifts,
+            "gift_history": self.gift_history[-8:],
             "recent_messages": self.recent_messages[-6:],
-            "is_returning_fan": self.is_returning_fan,
+            "facts": self.facts[-6:],
         }
 
     @classmethod
-    def from_dict(cls, d: dict) -> ViewerProfile:
+    def from_dict(cls, d: dict[str, Any], *, default_nick: str = "Viewer") -> "ViewerProfile":
         return cls(
-            user_id=str(d.get("user_id", "viewer_anon")),
-            nickname=str(d.get("nickname", "观众")),
-            first_seen_s=float(d.get("first_seen_s", 0.0)),
-            last_seen_s=float(d.get("last_seen_s", 0.0)),
-            message_count=int(d.get("message_count", 0)),
-            gift_count=int(d.get("gift_count", 0)),
-            gift_history=list(d.get("gift_history", [])),
-            facts=list(d.get("facts", [])),
-            recent_messages=list(d.get("recent_messages", [])),
-            is_returning_fan=bool(d.get("is_returning_fan", False)),
+            user_id=str(d.get("user_id", "anon")),
+            nickname=str(d.get("nickname", "") or default_nick),
+            visits=int(d.get("visits", 1)),
+            first_seen_ts=float(d.get("first_seen_ts", time.time())),
+            last_seen_ts=float(d.get("last_seen_ts", time.time())),
+            total_messages=int(d.get("total_messages", 0)),
+            total_gifts=int(d.get("total_gifts", 0)),
+            gift_history=[str(x) for x in d.get("gift_history", [])][-8:],
+            recent_messages=[str(x) for x in d.get("recent_messages", [])][-6:],
+            facts=[str(x) for x in d.get("facts", [])][-6:],
         )
 
 
 @dataclass
 class RoomState:
-    """Real-time broadcast room state shared by ShowDirector & ContextAssembler."""
+    """Current broadcast room telemetry state (updated strictly on window commit)."""
 
-    now_s: float = 0.0
-    aired_windows: int = 0
-    last_viewer_event_s: float = -999.0
-    last_hook_s: float = -999.0
+    stream_elapsed_s: float = 0.0
+    danmaku_silent_s: float = 0.0
+    last_audience_event_s: float = -1e9
+    total_windows: int = 0
     consecutive_speech_windows: int = 0
-    consecutive_quiet_windows: int = 0
-    active_viewer_id: str = ""
-    active_viewer_nickname: str = ""
-    active_viewer_topic: str = ""
-    viewer_focus_left: int = 0
-    unanswered_hook: bool = False
     current_thought: str = ""
-
-    @property
-    def danmaku_silent_s(self) -> float:
-        if self.last_viewer_event_s < 0:
-            return self.now_s
-        return max(0.0, self.now_s - self.last_viewer_event_s)
+    active_topic: str = ""

@@ -66,6 +66,7 @@ class WindowHandle:
     ref_stats: dict[str, Any] | None = None
     audio_idle_ref: dict[str, Any] | None = None
     was_speech: bool = True
+    was_stunt: bool = False
     deflicker_state: dict[str, Any] | None = None
     extra_state: dict[str, Any] | None = None
     created_at: float = field(default_factory=time.time)
@@ -104,6 +105,7 @@ class HandleStore:
         ref_stats: dict[str, Any] | None = None,
         audio_idle_ref: dict[str, Any] | None = None,
         was_speech: bool = True,
+        was_stunt: bool = False,
         deflicker_state: dict[str, Any] | None = None,
         extra_state: dict[str, Any] | None = None,
     ) -> WindowHandle:
@@ -122,6 +124,7 @@ class HandleStore:
             ref_stats=ref_stats,
             audio_idle_ref=audio_idle_ref,
             was_speech=bool(was_speech),
+            was_stunt=bool(was_stunt),
             deflicker_state=deflicker_state,
             extra_state=dict(extra_state) if extra_state is not None else None,
         )

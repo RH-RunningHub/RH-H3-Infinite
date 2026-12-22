@@ -19,7 +19,9 @@ from typing import Any, Literal
 from ..core.omni_ref import MAX_AUDIO_REFS, MAX_IMAGE_REFS, MAX_TOTAL_REFS, MAX_VIDEO_REFS, VALID_LATENT_FRAMES
 
 AssetKind = Literal["image", "video", "audio"]
-AssetCategory = Literal["character", "location", "prop", "style", "continuity", "voice", "motion", "music"]
+AssetCategory = Literal[
+    "character", "location", "prop", "style", "continuity", "first_frame", "last_frame", "voice", "motion", "music"
+]
 AssetStatus = Literal["pending_bootstrap", "ready", "user_locked"]
 RetentionMode = Literal["fully_preserved", "partially_preserved", "attribute_transfer", "weak_reference", "reference"]
 TransitionType = Literal["CUT", "CONTINUE"]
@@ -170,19 +172,40 @@ class WindowRefManifest:
     audios: list[AudioRefBinding] = field(default_factory=list)
 
     def enforce_9plus3_limits(self) -> None:
-        self.visuals = self.visuals[:MAX_IMAGE_REFS]
+        # Preserve explicit first_frame/last_frame keyframes while trimming visual refs <= 9
+        if len(self.visuals) > MAX_IMAGE_REFS:
+            keyframes = [v for v in self.visuals if v.role in ("first_frame", "last_frame")]
+            normal = [v for v in self.visuals if v.role not in ("first_frame", "last_frame")]
+            keep_normal = max(0, MAX_IMAGE_REFS - len(keyframes))
+            self.visuals = (normal[:keep_normal] + keyframes)[:MAX_IMAGE_REFS]
         self.videos = self.videos[:MAX_VIDEO_REFS]
         self.audios = self.audios[:MAX_AUDIO_REFS]
+        # Official MiniMax-H3 caps COMBINED audio-bearing refs (standalone audio + video soundtracks) <= 3!
+        for v in reversed(self.videos):
+            if (len(self.audios) + sum(1 for x in self.videos if x.include_audio)) <= MAX_AUDIO_REFS:
+                break
+            if v.include_audio:
+                v.include_audio = False
+        while len(self.audios) > MAX_AUDIO_REFS:
+            self.audios.pop()
         while (len(self.visuals) + len(self.videos) + len(self.audios)) > MAX_TOTAL_REFS:
-            aux_idxs = [i for i, v in enumerate(self.visuals) if v.priority == "aux" or v.retention == "weak_reference"]
-            if aux_idxs:
-                self.visuals.pop(aux_idxs[-1])
-            elif self.visuals:
-                self.visuals.pop()
+            non_kf_aux = [
+                i
+                for i, v in enumerate(self.visuals)
+                if v.role not in ("first_frame", "last_frame")
+                and (v.priority == "aux" or v.retention == "weak_reference")
+            ]
+            non_kf = [i for i, v in enumerate(self.visuals) if v.role not in ("first_frame", "last_frame")]
+            if non_kf_aux:
+                self.visuals.pop(non_kf_aux[-1])
+            elif non_kf:
+                self.visuals.pop(non_kf[-1])
             elif self.videos:
                 self.videos.pop()
-            else:
+            elif self.audios:
                 self.audios.pop()
+            else:
+                self.visuals.pop()
 
     def total_count(self) -> int:
         return len(self.visuals) + len(self.videos) + len(self.audios)

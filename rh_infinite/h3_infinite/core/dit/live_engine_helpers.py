@@ -59,7 +59,7 @@ AUDIO_SIGMAS: list[float] = shifted_sigmas(AUDIO_SHIFT)
 
 def standard_h3_extra_sigmas() -> list[float]:
     """Canonical extra sigma set covering Live H2 seam ramps + 4/6/8-step Cinema schedules."""
-    from ..omni_ref import KNOTS_6STEP, KNOTS_8STEP, SEAM_GRAD_BASE, SEAM_H2_ACTUAL, SEAM_H2_DECLARED
+    from .h3_constants import KNOTS_6STEP, KNOTS_8STEP, SEAM_GRAD_BASE, SEAM_H2_ACTUAL, SEAM_H2_DECLARED
 
     return sorted(
         set(
@@ -208,6 +208,7 @@ class NVFP4CanvasStack(HotStack):
         sparse_halo_frames: int = 4,
         sparse_anchor_frames: int = 1,
         sparse_sink_video_stride: int = 2,
+        use_cuda_graphs: bool = True,
     ) -> None:
         super().__init__(dit)
         self._wstore = wstore
@@ -218,6 +219,7 @@ class NVFP4CanvasStack(HotStack):
         self._sparse_halo_frames = int(sparse_halo_frames)
         self._sparse_anchor_frames = int(sparse_anchor_frames)
         self._sparse_sink_video_stride = int(sparse_sink_video_stride)
+        self._use_cuda_graphs = bool(use_cuda_graphs)
         self.attn_op: Any = None
         self.nvfp4_lp: Any = None
 
@@ -228,18 +230,17 @@ class NVFP4CanvasStack(HotStack):
         n_ranks = len(self.block.ranks)
         if n_ranks == 4:
             # 4-GPU TP4xCP1: zero cross-CP ring communication!
-            self.attn_op = CP1DeCoAttention(self.block, self._setup.meta["token_tags"], use_cuda_graphs=True)
+            self.attn_op = CP1DeCoAttention(
+                self.block, self._setup.meta["token_tags"], use_cuda_graphs=self._use_cuda_graphs
+            )
         else:
             from kernels.cp2_deco_fp8.ring_hook import CP2RingDeCoAttention
 
             if self._use_sparse_attn:
                 from kernels.cp2_deco_fp8.ring_hook_sparse import CP2RingDeCoSparseAttention
 
-                vstart = (
-                    int(self._setup.meta["text_indices"].numel())
-                    + int(self._setup.ncv)
-                    + int(self._setup.meta["audio_indices"].numel())
-                )
+                # Exact target-video start offset from packed layout (100% invariant to interleaved video audio / ref order!)
+                vstart = int(self._setup.meta["video_indices"][self._setup.ncv].item())
                 self.attn_op = CP2RingDeCoSparseAttention(
                     self.block,
                     self._setup.meta["token_tags"],
@@ -251,9 +252,12 @@ class NVFP4CanvasStack(HotStack):
                     halo_frames=self._sparse_halo_frames,
                     anchor_frames=self._sparse_anchor_frames,
                     sink_video_stride=self._sparse_sink_video_stride,
+                    use_cuda_graphs=self._use_cuda_graphs,
                 )
             else:
-                self.attn_op = CP2RingDeCoAttention(self.block, self._setup.meta["token_tags"])
+                self.attn_op = CP2RingDeCoAttention(
+                    self.block, self._setup.meta["token_tags"], use_cuda_graphs=self._use_cuda_graphs
+                )
 
         self.block.int8_attention = self.attn_op
         self.nvfp4_lp = NVFP4LinearPipeline(self.block, self._wstore)

@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <vector>
 
 #ifdef _OPENMP
@@ -27,8 +28,55 @@ struct FreeDeleter {
     void operator()(void* p) const noexcept { std::free(p); }
 };
 
-inline std::unique_ptr<float[], FreeDeleter> alloc_uninit_floats(size_t count) {
-    return std::unique_ptr<float[], FreeDeleter>(static_cast<float*>(std::malloc(count * sizeof(float))));
+struct ReusableFloatBuf {
+    float* ptr = nullptr;
+    size_t cap = 0;
+
+    float* ensure(size_t needed) {
+        if (needed == 0) return ptr;
+        if (needed > cap) {
+            float* p = static_cast<float*>(std::malloc(needed * sizeof(float)));
+            if (!p) return nullptr;
+            std::free(ptr);
+            ptr = p;
+            cap = needed;
+        }
+        return ptr;
+    }
+
+    ~ReusableFloatBuf() { std::free(ptr); }
+};
+
+// Persistent workspace eliminates ~4.3 GB/window mmap+page-fault+munmap churn (146 TB/20h -> 0 B!)
+// that previously drove Linux kcompactd1 stalls and 1.7s CPU latency at 1080p!
+struct DeflickerWorkspace {
+    std::mutex mu;
+    ReusableFloatBuf a1;
+    ReusableFloatBuf a2;
+    ReusableFloatBuf xb;
+    ReusableFloatBuf diff_px;
+    ReusableFloatBuf diff_h;
+    ReusableFloatBuf thr_s_ov;
+    ReusableFloatBuf thr_tmp3;
+    ReusableFloatBuf thr_coh;
+};
+
+DeflickerWorkspace& get_deflicker_workspace() {
+    static DeflickerWorkspace ws;
+    return ws;
+}
+
+inline int choose_deflicker_threads(int req) {
+    if (req > 0) return req;
+    if (const char* env = std::getenv("H3_DEFLICKER_OMP_THREADS")) {
+        int v = std::atoi(env);
+        if (v > 0) return std::min(64, v);
+    }
+#ifdef _OPENMP
+    return std::max(1, std::min(16, omp_get_max_threads()));
+#else
+    return 1;
+#endif
 }
 
 inline float clampf(float x, float lo, float hi) {
@@ -212,13 +260,10 @@ extern "C" int h3_deflicker_spatiotemporal_cpu(
     const size_t HW = size_t(H) * size_t(W);
     const size_t HW3 = HW * 3;
     const int n_pad = T + 4;  // indices k=0..T+3 correspond to t = k-2 in [-2 .. T+1]
+    const int threads = choose_deflicker_threads(num_threads);
 
-#ifdef _OPENMP
-    int threads = num_threads > 0 ? num_threads : std::min(64, omp_get_max_threads());
-#else
-    (void)num_threads;
-    int threads = 1;
-#endif
+    DeflickerWorkspace& ws = get_deflicker_workspace();
+    std::lock_guard<std::mutex> lock(ws.mu);
 
     // Helper returning pointer to raw frame at logical time t in [-3 .. T+2]
     // Uses edge-clamping (NOT reflect-mirroring!) at window boundaries so moving edges
@@ -239,10 +284,12 @@ extern "C" int h3_deflicker_spatiotemporal_cpu(
         return rgb + size_t(t) * HW3;
     };
 
-    // Uninitialized heap buffers avoid ~1.3s single-threaded zero-fill across 3.9GB!
-    auto a1_buf = alloc_uninit_floats(size_t(n_pad) * HW3);
-    if (!a1_buf) return -2;
-    float* a1 = a1_buf.get();
+    // Persistent heap buffers: allocated ONCE, reused across all 24/7 windows (0 mmap/munmap churn!)
+    float* a1 = ws.a1.ensure(size_t(n_pad) * HW3);
+    float* thr_s_ov_all = ws.thr_s_ov.ensure(size_t(threads) * HW3);
+    float* thr_tmp3_all = ws.thr_tmp3.ensure(size_t(threads) * HW3);
+    float* thr_coh_all = ws.thr_coh.ensure(size_t(threads) * HW);
+    if (!a1 || !thr_s_ov_all || !thr_tmp3_all || !thr_coh_all) return -2;
     const float inv_prot = 1.0f / std::max(1e-3f, protect_hi - protect_lo);
 
     // ------------------------------------------------------------------
@@ -250,9 +297,14 @@ extern "C" int h3_deflicker_spatiotemporal_cpu(
     // ------------------------------------------------------------------
 #pragma omp parallel num_threads(threads)
     {
-        std::vector<float> s_ov(HW3);
-        std::vector<float> tmp3(HW3);
-        std::vector<float> coh(HW);
+#ifdef _OPENMP
+        const int tid = omp_get_thread_num();
+#else
+        const int tid = 0;
+#endif
+        float* s_ov = thr_s_ov_all + size_t(tid) * HW3;
+        float* tmp3 = thr_tmp3_all + size_t(tid) * HW3;
+        float* coh  = thr_coh_all  + size_t(tid) * HW;
 
 #pragma omp for schedule(static)
         for (int k = 0; k < n_pad; ++k) {
@@ -272,7 +324,7 @@ extern "C" int h3_deflicker_spatiotemporal_cpu(
                 const float ol = vc < lo ? (lo - vc) : 0.0f;
                 s_ov[i] = oh - ol;
             }
-            box_blur_3ch_absmax_zeropad(s_ov.data(), tmp3.data(), coh.data(), H, W, 5);
+            box_blur_3ch_absmax_zeropad(s_ov, tmp3, coh, H, W, 2);
             for (size_t p = 0; p < HW; ++p) {
                 const float w_imp = 1.0f - clampf((coh[p] - protect_lo) * inv_prot, 0.0f, 1.0f);
                 const size_t i0 = p * 3;
@@ -293,12 +345,10 @@ extern "C" int h3_deflicker_spatiotemporal_cpu(
     // ------------------------------------------------------------------
     // Stage A2: 5-tap 2-Frame Isolated-Dot Impulse Rejector (`A -> B,B -> A`)
     // ------------------------------------------------------------------
-    std::unique_ptr<float[], FreeDeleter> a2_buf;
     const float* bilat_src = a1;
     if (enable_2f_impulse && n_pad >= 5) {
-        a2_buf = alloc_uninit_floats(size_t(n_pad) * HW3);
-        if (!a2_buf) return -2;
-        float* a2 = a2_buf.get();
+        float* a2 = ws.a2.ensure(size_t(n_pad) * HW3);
+        if (!a2) return -2;
         std::memcpy(a2, a1, size_t(2) * HW3 * sizeof(float));
         std::memcpy(
             a2 + size_t(n_pad - 2) * HW3,
@@ -307,9 +357,14 @@ extern "C" int h3_deflicker_spatiotemporal_cpu(
         );
 #pragma omp parallel num_threads(threads)
         {
-            std::vector<float> s_ov2(HW3);
-            std::vector<float> tmp3(HW3);
-            std::vector<float> coh2(HW);
+#ifdef _OPENMP
+            const int tid = omp_get_thread_num();
+#else
+            const int tid = 0;
+#endif
+            float* s_ov2 = thr_s_ov_all + size_t(tid) * HW3;
+            float* tmp3  = thr_tmp3_all + size_t(tid) * HW3;
+            float* coh2  = thr_coh_all  + size_t(tid) * HW;
 
 #pragma omp for schedule(static)
             for (int k = 2; k < n_pad - 2; ++k) {
@@ -326,7 +381,7 @@ extern "C" int h3_deflicker_spatiotemporal_cpu(
                     const float ol = v2 < lo ? (lo - v2) : 0.0f;
                     s_ov2[i] = oh - ol;
                 }
-                box_blur_3ch_absmax_zeropad(s_ov2.data(), tmp3.data(), coh2.data(), H, W, 5);
+                box_blur_3ch_absmax_zeropad(s_ov2, tmp3, coh2, H, W, 5);
                 for (size_t p = 0; p < HW; ++p) {
                     const size_t i0 = p * 3;
                     const float sp0 = std::fabs(p4[i0 + 0] - p0[i0 + 0]);
@@ -351,9 +406,8 @@ extern "C" int h3_deflicker_spatiotemporal_cpu(
     // ------------------------------------------------------------------
     // Stage B1: 5-tap Zero-Phase Temporal Bilateral Filter (Zero Spatial Blur!)
     // ------------------------------------------------------------------
-    auto xb_buf = alloc_uninit_floats(size_t(T) * HW3);
-    if (!xb_buf) return -2;
-    float* xb = xb_buf.get();
+    float* xb = ws.xb.ensure(size_t(T) * HW3);
+    if (!xb) return -2;
     const float inv_bc = 1.0f / std::max(1e-3f, bilat_coh_hi - bilat_coh_lo);
     const float inv_2s2 = 1.0f / std::max(1e-4f, 2.0f * bilat_sigma_r * bilat_sigma_r);
     constexpr float tws[4] = {0.55f, 0.85f, 0.85f, 0.55f};
@@ -368,9 +422,15 @@ extern "C" int h3_deflicker_spatiotemporal_cpu(
 
 #pragma omp parallel num_threads(threads)
     {
-        std::vector<float> dm(HW);
-        std::vector<float> tmp1(HW);
-        std::vector<float> d_coh(HW);
+#ifdef _OPENMP
+        const int tid = omp_get_thread_num();
+#else
+        const int tid = 0;
+#endif
+        // Reuse per-thread 3-channel buffers as 1-channel dm/tmp1/d_coh (zero extra allocations!)
+        float* dm    = thr_s_ov_all + size_t(tid) * HW3;
+        float* tmp1  = thr_tmp3_all + size_t(tid) * HW3;
+        float* d_coh = thr_coh_all  + size_t(tid) * HW;
 
 #pragma omp for schedule(static)
         for (int t = 0; t < T; ++t) {
@@ -392,7 +452,7 @@ extern "C" int h3_deflicker_spatiotemporal_cpu(
                                  std::max(std::fabs(pn[i+1] - pc[i+1]), std::fabs(pn[i+2] - pc[i+2])));
                 dm[p] = 0.5f * (dp + dn);
             }
-            box_blur_1ch_zeropad(dm.data(), tmp1.data(), d_coh.data(), H, W, 3);
+            box_blur_1ch_zeropad(dm, tmp1, d_coh, H, W, 3);
 
             float* dst = xb + size_t(t) * HW3;
             for (size_t p = 0; p < HW; ++p) {
@@ -428,10 +488,6 @@ extern "C" int h3_deflicker_spatiotemporal_cpu(
         }
     }
 
-    // Free stage A buffers before Stage B2
-    a1_buf.reset();
-    a2_buf.reset();
-
     // ------------------------------------------------------------------
     // Stage B2: Full-Resolution Coherent-Motion-Gated Causal Float32 IIR
     // Parallelized cleanly across horizontal row stripes (L2/L3 cache resident!)
@@ -440,11 +496,9 @@ extern "C" int h3_deflicker_spatiotemporal_cpu(
     if (!has_ema) {
         std::memcpy(ema, xb, HW3 * sizeof(float));
     }
-    auto diff_px_buf = alloc_uninit_floats(HW);
-    auto diff_h_buf = alloc_uninit_floats(HW);
-    if (!diff_px_buf || !diff_h_buf) return -2;
-    float* diff_px = diff_px_buf.get();
-    float* diff_h = diff_h_buf.get();
+    float* diff_px = ws.diff_px.ensure(HW);
+    float* diff_h = ws.diff_h.ensure(HW);
+    if (!diff_px || !diff_h) return -2;
 
 #pragma omp parallel num_threads(n_stripes)
     {

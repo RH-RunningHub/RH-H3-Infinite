@@ -42,13 +42,15 @@ from ..core.dit.live_engine_helpers import (
     VIDEO_SHIFT,
     shifted_sigmas,
 )
-from ..core.encoder import PIXEL_MEAN, PIXEL_STD, decode_audio_wav_32k_stereo
+from ..core.encoder import ENCODE_SEED, PIXEL_MEAN, PIXEL_STD, decode_audio_wav_32k_stereo
 from ..core.omni_ref import KNOTS_4STEP, OmniRefSlotSetup, h3_window_spec, two_pass_tier_spec
 from ..core.vae_fp8_official import SingleGPURowwiseFP8VAE
 from .hybrid_engine import SingleGPUHybridExp4c, SingleGPUQwenTextEncoder
 from .lbh_upscaler_2d import VideoLatentResizer, load_lbh_2d, upscale_latent_2d
 
 _AUDIO_TARGET: float = 0.891
+_TAIL_W_PREV = np.array([1.0, 0.8, 0.6, 0.4, 0.2], dtype=np.float32).reshape(5, 1, 1, 1)
+_TAIL_W_CURR = (1.0 - _TAIL_W_PREV).astype(np.float32)
 
 
 def fit_aspect_crop(img: Image.Image, target_w: int, target_h: int) -> Image.Image:
@@ -212,6 +214,7 @@ class H3TwoPassEngine:
         self._vae: SingleGPURowwiseFP8VAE | None = None
         self._vae_hw: tuple[int, int] | None = None
         self._ref_img_cache: dict[tuple[str, int, int], torch.Tensor] = {}
+        self._ref_vid_cache: dict[tuple[str, int, int], tuple[np.ndarray, torch.Tensor]] = {}
         self._ref_aud_cache: dict[str, torch.Tensor] = {}
 
     def _ensure_qwen(self) -> SingleGPUQwenTextEncoder:
@@ -268,33 +271,57 @@ class H3TwoPassEngine:
 
     @torch.inference_mode()
     def encode_ref_images(
-        self, ref_images: list[str | Path | Image.Image], width: int, height: int
+        self,
+        ref_images: list[str | Path | Image.Image],
+        width: int,
+        height: int,
+        *,
+        preserve_aspect: bool = True,
     ) -> list[torch.Tensor]:
-        """Encode reference images into `(1, 24, 1, lh, lw)` normalized fp32 latents (peak VRAM < 4 GiB)."""
+        """Encode reference images via official `encode_vae_condition` (`sample -> fp16 -> norm`, aspect-preserving)."""
         if not ref_images:
             return []
         from diffusers import AutoencoderKLMiniMaxH3
-        from diffusers.models.autoencoders.vae import DiagonalGaussianDistribution
+        from diffusers.modular_pipelines.minimax_h3.encoders import encode_vae_condition
+        from rh_infinite.serve.omni_ref_prefix import resize_32_aspect
 
-        results: list[torch.Tensor | None] = [None] * len(ref_images)
+        n_img = len(ref_images)
+        canvas_short = min(int(width), int(height))
+        canvas_long = max(int(width), int(height))
+        if n_img <= 2:
+            t_short, m_long = min(896, max(768, canvas_short)), min(1280, max(1024, canvas_long))
+        elif n_img <= 5:
+            t_short, m_long = 768, 1024
+        else:
+            t_short, m_long = 640, 896
+
+        results: list[torch.Tensor | None] = [None] * n_img
         missing_idx: list[int] = []
         pil_list: list[Image.Image] = []
         keys: list[tuple[str, int, int] | None] = []
         for idx, item in enumerate(ref_images):
             if isinstance(item, Image.Image):
-                pil_list.append(fit_aspect_crop(item.convert("RGB"), width, height))
+                im = item.convert("RGB")
+                if preserve_aspect:
+                    if im.width % 32 != 0 or im.height % 32 != 0:
+                        im = resize_32_aspect(im, t_short, m_long)
+                else:
+                    im = fit_aspect_crop(im, width, height)
+                pil_list.append(im)
                 keys.append(None)
                 missing_idx.append(idx)
             else:
                 p = Path(item).resolve()
                 st = p.stat()
-                ck = (f"{p}:{st.st_size}:{st.st_mtime_ns}", int(width), int(height))
+                ck = (f"{p}:{st.st_size}:{st.st_mtime_ns}:{preserve_aspect}", t_short if preserve_aspect else int(width), m_long if preserve_aspect else int(height))
                 if ck in self._ref_img_cache:
                     results[idx] = self._ref_img_cache[ck]
                     pil_list.append(Image.new("RGB", (1, 1)))
                     keys.append(ck)
                 else:
-                    pil_list.append(fit_aspect_crop(Image.open(p).convert("RGB"), width, height))
+                    raw_im = Image.open(p).convert("RGB")
+                    im = resize_32_aspect(raw_im, t_short, m_long) if preserve_aspect else fit_aspect_crop(raw_im, width, height)
+                    pil_list.append(im)
                     keys.append(ck)
                     missing_idx.append(idx)
 
@@ -305,18 +332,16 @@ class H3TwoPassEngine:
             ).eval()
             vae.encoder.to(self.device)
             vae.quant_conv.to(self.device)
-            v_mean = torch.tensor(vae.config.latents_mean, device=self.device, dtype=torch.float32).view(1, -1, 1, 1, 1)
-            v_std = torch.tensor(vae.config.latents_std, device=self.device, dtype=torch.float32).view(1, -1, 1, 1, 1)
-            px_mean = torch.tensor(PIXEL_MEAN, device=self.device, dtype=torch.float32).view(1, -1, 1, 1, 1)
-            px_std = torch.tensor(PIXEL_STD, device=self.device, dtype=torch.float32).view(1, -1, 1, 1, 1)
-            enc_dt = next(vae.encoder.parameters()).dtype
             try:
                 for idx in missing_idx:
                     arr = np.asarray(pil_list[idx], dtype=np.uint8).copy()
-                    px = torch.from_numpy(arr).to(self.device).permute(2, 0, 1)[None, :, None].float().div(255.0)
-                    moments = vae._encode_clip(((px - px_mean) / px_std).to(dtype=enc_dt))
-                    z_raw = DiagonalGaussianDistribution(moments.float()).mode().float()
-                    z_norm = ((z_raw - v_mean) / v_std).cpu().contiguous()
+                    px = torch.from_numpy(arr).to(self.device).permute(2, 0, 1)[None, :, None]
+                    z_norm = (
+                        encode_vae_condition(vae, px, PIXEL_MEAN, PIXEL_STD, encode_seed=ENCODE_SEED)
+                        .float()
+                        .cpu()
+                        .contiguous()
+                    )
                     results[idx] = z_norm
                     if keys[idx] is not None:
                         self._ref_img_cache[keys[idx]] = z_norm  # type: ignore[index]
@@ -329,12 +354,73 @@ class H3TwoPassEngine:
         return [r for r in results if r is not None]
 
     @torch.inference_mode()
+    def encode_ref_videos(
+        self,
+        ref_videos: list[tuple[str | Path, bool]],
+        *,
+        n_images: int = 0,
+        max_frames: int = 73,
+    ) -> tuple[list[tuple[np.ndarray, bool]], list[torch.Tensor]]:
+        """Decode and VAE-encode 0..3 reference videos (`encode_vae_condition`), returning `(qwen_vids, vid_lats)`."""
+        if not ref_videos:
+            return [], []
+        from diffusers import AutoencoderKLMiniMaxH3
+        from diffusers.modular_pipelines.minimax_h3.encoders import encode_vae_condition
+        from rh_infinite.serve.omni_ref_prefix import decode_video_24fps_rgb
+
+        n_vid = len(ref_videos)
+        t_short, m_long = (352, 640) if (n_vid >= 2 or n_images >= 5) else (448, 768)
+        frames_out: list[tuple[np.ndarray, bool]] = []
+        lats_out: list[torch.Tensor | None] = [None] * n_vid
+        missing_idx: list[int] = []
+        keys: list[tuple[str, int, int]] = []
+        for idx, (vpath, has_aud) in enumerate(ref_videos):
+            p = Path(vpath).resolve()
+            st = p.stat()
+            ck = (f"{p}:{st.st_size}:{st.st_mtime_ns}:{max_frames}", t_short, m_long)
+            keys.append(ck)
+            if ck in self._ref_vid_cache:
+                fr, lat = self._ref_vid_cache[ck]
+                frames_out.append((fr, bool(has_aud)))
+                lats_out[idx] = lat
+            else:
+                fr = decode_video_24fps_rgb(p, target_short=t_short, max_long=m_long, max_frames=max_frames)
+                frames_out.append((fr, bool(has_aud)))
+                missing_idx.append(idx)
+
+        if missing_idx:
+            self._ensure_dit_offloaded()
+            vae = AutoencoderKLMiniMaxH3.from_pretrained(
+                self.model_root / "vae", torch_dtype=torch.bfloat16, local_files_only=True
+            ).eval()
+            vae.encoder.to(self.device)
+            vae.quant_conv.to(self.device)
+            try:
+                for idx in missing_idx:
+                    fr = frames_out[idx][0]
+                    pix = torch.from_numpy(fr.copy()).to(self.device).permute(3, 0, 1, 2)[None]
+                    lat = (
+                        encode_vae_condition(vae, pix, PIXEL_MEAN, PIXEL_STD, encode_seed=ENCODE_SEED)
+                        .float()
+                        .cpu()
+                        .contiguous()
+                    )
+                    lats_out[idx] = lat
+                    self._ref_vid_cache[keys[idx]] = (fr, lat)
+            finally:
+                del vae
+                gc.collect()
+                if self.device.type == "cuda":
+                    torch.cuda.empty_cache()
+
+        return frames_out, [r for r in lats_out if r is not None]
+
+    @torch.inference_mode()
     def encode_ref_audios(self, ref_audios: list[str | Path], *, max_sec: float = 4.0) -> list[torch.Tensor]:
-        """Encode reference audio files into `(2*AT, 32)` audio condition latents."""
+        """Encode reference audio files via official `AutoencoderKLMiniMaxH3Audio` posterior mode normalization."""
         if not ref_audios:
             return []
         from diffusers import AutoencoderKLMiniMaxH3Audio
-        from diffusers.modular_pipelines.minimax_h3.encoders import encode_audio_vae_condition
 
         results: list[torch.Tensor | None] = [None] * len(ref_audios)
         missing_idx: list[int] = []
@@ -354,16 +440,19 @@ class H3TwoPassEngine:
             audio_vae = AutoencoderKLMiniMaxH3Audio.from_pretrained(
                 self.model_root / "audio_vae", torch_dtype=torch.float32, local_files_only=True
             ).to(self.device).eval()
+            a_mean = torch.tensor(audio_vae.config.latents_mean, dtype=torch.float32).view(1, 1, -1)
+            a_std = torch.tensor(audio_vae.config.latents_std, dtype=torch.float32).view(1, 1, -1)
             try:
                 for idx in missing_idx:
-                    wav = torch.from_numpy(decode_audio_wav_32k_stereo(ref_audios[idx], max_sec=max_sec)).to(self.device)
-                    lat = encode_audio_vae_condition(audio_vae, wav, encode_seed=42)
-                    # Shape: [2, 32, AT] -> [2*AT, 32]
-                    if lat.ndim == 3:
-                        lat = lat.permute(0, 2, 1).reshape(-1, 32)
-                    lat_cpu = lat.float().cpu().contiguous()
-                    results[idx] = lat_cpu
-                    self._ref_aud_cache[keys[idx]] = lat_cpu
+                    wav = torch.from_numpy(decode_audio_wav_32k_stereo(ref_audios[idx], max_sec=max_sec)).to(
+                        device=self.device, dtype=torch.float32
+                    )
+                    post = audio_vae.encode(wav[:, None], return_dict=False)[0]
+                    # Official MiniMaxH3Ref2VAReferenceEncoderStep: stereo channels as batch -> posterior.mode() -> norm
+                    lat = post.mode().float().cpu().transpose(1, 2)
+                    norm = ((lat - a_mean) / a_std).reshape(-1, lat.shape[-1]).float().contiguous()
+                    results[idx] = norm
+                    self._ref_aud_cache[keys[idx]] = norm
             finally:
                 del audio_vae
                 gc.collect()
@@ -445,22 +534,23 @@ class H3TwoPassEngine:
                 ts, ti = setup.build_labels(vc, ac, None)
                 t_vals = list(ts.tolist())
                 ti_cpu = ti.cpu().clone()
+                v_idxs_cpu = setup.meta["video_indices"].detach().cpu().tolist()
+                a_idxs_cpu = setup.meta["audio_indices"].detach().cpu().tolist()
                 for ti_f, sl in enumerate(v_label_sigs):
                     mt = round(1.0 - sl, 6)
                     if mt not in t_vals:
                         t_vals.append(mt)
                     idx_t = t_vals.index(mt)
-                    v0_i = int(setup.meta["video_indices"][setup.ncv + ti_f * rpf].item())
-                    v1_i = int(setup.meta["video_indices"][setup.ncv + (ti_f + 1) * rpf - 1].item())
+                    v0_i = int(v_idxs_cpu[setup.ncv + ti_f * rpf])
+                    v1_i = int(v_idxs_cpu[setup.ncv + (ti_f + 1) * rpf - 1])
                     ti_cpu[v0_i : v1_i + 1] = idx_t
                 mt_a = round(1.0 - a_s_lbl, 6)
                 if mt_a not in t_vals:
                     t_vals.append(mt_a)
                 idx_a = t_vals.index(mt_a)
-                a_idxs = setup.meta["audio_indices"]
                 for ch in range(2):
                     off_ch = setup.nca + ch * setup.AT
-                    ti_cpu[int(a_idxs[off_ch].item()) : int(a_idxs[off_ch + HISTORY_AUDIO - 1].item()) + 1] = idx_a
+                    ti_cpu[int(a_idxs_cpu[off_ch]) : int(a_idxs_cpu[off_ch + HISTORY_AUDIO - 1]) + 1] = idx_a
                 ts = torch.tensor(t_vals, dtype=torch.float32, device=self.device)
                 ti = ti_cpu.to(self.device)
             else:
@@ -527,12 +617,14 @@ class H3TwoPassEngine:
         latent_frames: int = 37,
         seed: int = 42,
         ref_images: list[str | Path | Image.Image] | None = None,
+        ref_videos: list[tuple[str | Path, bool] | str | Path] | None = None,
         ref_audios: list[str | Path] | None = None,
         tier: str = "3+3",
         two_pass: bool = True,
         with_hist: bool = False,
         history_video: torch.Tensor | None = None,
         history_audio: torch.Tensor | None = None,
+        prev_tail_rgb: np.ndarray | None = None,
         decode_pixels: bool = True,
         is_last: bool = True,
         next_is_continue: bool = False,
@@ -541,16 +633,44 @@ class H3TwoPassEngine:
         precomputed_text_tags: torch.Tensor | None = None,
     ) -> dict[str, Any]:
         """Render one window via Seam-Zero Two-Pass (`2+2`/`3+3`/`4+4`) or 1-Pass on 1 GPU (`< 24 GiB`)."""
+        from rh_infinite.serve.omni_ref_prefix import resize_32_aspect
+
         t_all = time.perf_counter()
         w, h = int(width), int(height)
         wspec = h3_window_spec(latent_frames)
         t_lat = int(wspec["latent_frames"])
         at_lat = int(wspec["audio_frames"])
         r_imgs = list(ref_images or [])
+        r_vids_norm: list[tuple[str | Path, bool]] = []
+        for rv in ref_videos or []:
+            if isinstance(rv, tuple):
+                r_vids_norm.append((rv[0], bool(rv[1])))
+            else:
+                r_vids_norm.append((rv, False))
         r_auds = list(ref_audios or [])
-        use_aud = bool(uses_audio_ref) if uses_audio_ref is not None else bool(r_auds)
+        has_any_aud = bool(r_auds) or any(has_a for _, has_a in r_vids_norm)
+        use_aud = bool(uses_audio_ref) if uses_audio_ref is not None else has_any_aud
         if not use_aud:
             r_auds = []
+            r_vids_norm = [(vp, False) for vp, _ in r_vids_norm]
+
+        # Pre-resize reference images ONCE (aspect-preserving) so Qwen3-VL & Video VAE see identical framing!
+        n_img = len(r_imgs)
+        c_short, c_long = min(w, h), max(w, h)
+        if n_img <= 2 and not r_vids_norm:
+            im_s, im_l = min(896, max(768, c_short)), min(1280, max(1024, c_long))
+        elif n_img <= 5 and not r_vids_norm:
+            im_s, im_l = 768, 1024
+        else:
+            im_s, im_l = 640, 896
+        qwen_imgs: list[Image.Image] = []
+        for item in r_imgs:
+            raw_im = item.convert("RGB") if isinstance(item, Image.Image) else Image.open(item).convert("RGB")
+            qwen_imgs.append(resize_32_aspect(raw_im, im_s, im_l))
+
+        # Decode/encode video refs first so Qwen3-VL & Video VAE share identical 24fps aspect-preserved frames!
+        qwen_vids, vid_lats = self.encode_ref_videos(r_vids_norm, n_images=n_img)
+        vid_aud_paths = [vp for vp, has_a in r_vids_norm if has_a] if use_aud else []
 
         # 1. Encode prompt + multimodal refs BEFORE loading DiT (keeps peak VRAM < 21 GiB!)
         swap_s = 0.0
@@ -561,14 +681,20 @@ class H3TwoPassEngine:
         else:
             swap_s += self._ensure_dit_offloaded()
             p_emb, p_tags, qwen_s = self._ensure_qwen().encode(
-                prompt, ref_images=r_imgs, has_audio_refs=len(r_auds)
+                prompt,
+                ref_images=qwen_imgs,
+                ref_videos=qwen_vids,
+                has_audio_refs=len(r_auds),
             )
 
-        ref_lats = self.encode_ref_images(r_imgs, w, h)
-        aud_lats = self.encode_ref_audios(r_auds) if use_aud else []
+        img_lats = self.encode_ref_images(r_imgs, w, h, preserve_aspect=True)
+        # Packed order: images -> videos (with optional embedded audio) -> standalone audios (matches `_build_presentation`)
+        ref_lats = img_lats + vid_lats
+        aud_lats = (self.encode_ref_audios(vid_aud_paths) + self.encode_ref_audios(r_auds)) if use_aud else []
         refs_meta = (
-            [SimpleNamespace(kind="image", has_audio=False) for _ in ref_lats]
-            + [SimpleNamespace(kind="audio", has_audio=True) for _ in aud_lats]
+            [SimpleNamespace(kind="image", has_audio=False) for _ in img_lats]
+            + [SimpleNamespace(kind="video", has_audio=bool(has_a and use_aud)) for _, has_a in r_vids_norm]
+            + [SimpleNamespace(kind="audio", has_audio=True) for _ in r_auds]
         )
 
         # 2. Bring NVFP4 DiT onto GPU 0
@@ -723,6 +849,7 @@ class H3TwoPassEngine:
         # 3. Optional immediate 1-GPU Rowwise-FP8 VAE decode (swaps DiT to pinned CPU first!)
         rgb_np = None
         wav_np = None
+        next_tail_rgb: np.ndarray | None = None
         vae_s = 0.0
         if decode_pixels:
             swap_s += self._ensure_dit_offloaded()
@@ -731,18 +858,23 @@ class H3TwoPassEngine:
             if is_cut:
                 vae.reset()
                 lo = 0
-                hi = t_lat - 2 if (next_is_continue and not is_last) else t_lat
                 emit_f = wspec["w0_emit_frames"] if (next_is_continue and not is_last) else wspec["total_frames"]
             else:
                 lo = 5
-                hi = t_lat - 2 if (next_is_continue and not is_last) else t_lat
                 emit_f = wspec["emit_frames"] if (next_is_continue and not is_last) else (wspec["emit_frames"] + 5)
-            raw_t, wave_t, vrec = vae.decode_window(v_pub[:, :, lo:hi].float(), a_pub.float(), denorm=True)
+            # Decode full trailing latent chunk so we capture the 5-frame cross-fade tail for seamless CONTINUE!
+            raw_t, wave_t, vrec = vae.decode_window(v_pub[:, :, lo:t_lat].float(), a_pub.float(), denorm=True)
             vae.reset()
             vae_s = float(vrec.get("total_s", 0.0))
             if self.device.type == "cuda":
                 peak_vram = max(peak_vram, round(torch.cuda.max_memory_allocated(self.device_idx) / (1024**3), 3))
-            rgb_np = raw_t[:emit_f].numpy()
+            raw_np = raw_t.numpy()
+            if next_is_continue and not is_last and len(raw_np) >= emit_f + 5:
+                next_tail_rgb = raw_np[emit_f : emit_f + 5].astype(np.float32).copy()
+            rgb_np = raw_np[:emit_f].copy()
+            if (not is_cut) and prev_tail_rgb is not None and len(rgb_np) >= 5:
+                blended = prev_tail_rgb * _TAIL_W_PREV + rgb_np[:5].astype(np.float32) * _TAIL_W_CURR
+                rgb_np[:5] = np.clip(np.round(blended), 0.0, 255.0).astype(np.uint8)
             w3 = wave_t.unsqueeze(0) if wave_t.ndim == 2 else wave_t
             wlim = lookahead_audio_limiter(w3.clone(), target=_AUDIO_TARGET)
             wav_np = wlim[0].cpu().numpy()
@@ -754,7 +886,7 @@ class H3TwoPassEngine:
             "history_video_dit": v_pub[:, :, -HISTORY_VIDEO:].clone(),
             "history_video_pub": v_pub[:, :, -HISTORY_VIDEO:].clone(),
             "history_audio_raw": a_pub[:, :, -HISTORY_AUDIO:].clone(),
-            "vae_tail_rgb": None,
+            "vae_tail_rgb": next_tail_rgb,
             "rgb": rgb_np,
             "wav": wav_np,
             "sample_rate": SAMPLE_RATE,
@@ -849,23 +981,30 @@ class H3TwoPassEngine:
         vae_total = 0.0
         target_frames = int(round(float(duration_s) * 24.0))
 
+        prev_tail_roll: np.ndarray | None = None
         for wi, (vl, al, lt) in enumerate(win_latents):
             is_w0 = wi == 0
             is_last = wi == n_windows - 1
             wspec = h3_window_spec(lt)
             if is_w0:
                 vae.reset()
-                lo, hi = (0, lt) if is_last else (0, lt - 2)
+                lo = 0
                 ef = wspec["total_frames"] if is_last else wspec["w0_emit_frames"]
                 cut = 0
             else:
-                lo, hi = (5, lt) if is_last else (5, lt - 2)
+                lo = 5
                 ef = (wspec["emit_frames"] + 5) if is_last else wspec["emit_frames"]
                 cut = DECODE_CUT
-            raw_t, wave_t, vrec = vae.decode_window(vl[:, :, lo:hi].float(), al.float(), denorm=True)
+            raw_t, wave_t, vrec = vae.decode_window(vl[:, :, lo:lt].float(), al.float(), denorm=True)
             vae.reset()
             vae_total += float(vrec.get("total_s", 0.0))
-            raw_parts.append(raw_t[:ef].numpy())
+            raw_np = raw_t.numpy()
+            seg_rgb = raw_np[:ef].copy()
+            if (not is_w0) and prev_tail_roll is not None and len(seg_rgb) >= 5:
+                blended = prev_tail_roll * _TAIL_W_PREV + seg_rgb[:5].astype(np.float32) * _TAIL_W_CURR
+                seg_rgb[:5] = np.clip(np.round(blended), 0.0, 255.0).astype(np.uint8)
+            prev_tail_roll = None if is_last else (raw_np[ef : ef + 5].astype(np.float32).copy() if len(raw_np) >= ef + 5 else None)
+            raw_parts.append(seg_rgb)
             w3 = wave_t.unsqueeze(0) if wave_t.ndim == 2 else wave_t
             wlim = lookahead_audio_limiter(w3.clone(), target=_AUDIO_TARGET)
             pcm, _, _ = slice_window_audio(wlim, cur_f, ef, cut)
@@ -913,6 +1052,7 @@ class H3TwoPassEngine:
             self._dit.close()
             self._dit = None
         self._ref_img_cache.clear()
+        self._ref_vid_cache.clear()
         self._ref_aud_cache.clear()
         gc.collect()
         if torch.cuda.is_available():

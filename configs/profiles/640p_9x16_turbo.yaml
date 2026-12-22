@@ -1,0 +1,30 @@
+# Ultra-Low-Latency 640p Portrait (9:16, 640x1152, 737k px @ Native 24fps) Asymmetric Sparse Profile
+# Verified on 8x RTX 5090: Speech T=27 (2.83s, E2E ~2.20s, RTF ~0.78) + Idle T=22 (2.12s, E2E ~1.84s, RTF ~0.87),
+# target_text_tokens=1344 (611-token prompt room, zero dialogue truncation),
+# native 24fps cinema cadence (zero optical-flow ghosting on fast hand gestures & glasses).
+engine:
+  profile: "640p_9x16_turbo"
+  width: 640
+  height: 1152
+  target_text_tokens: 1344
+  latent_frames: 27
+  idle_latent_frames: 22
+  lead_s: 0.55
+  idle_abort: true
+
+encoder:
+  target_fps: 24
+  gop_frames: 48
+  ofa_grid: 2
+  ofa_perf_level: 1
+  temporal_aq: true
+  maxrate_kbps: 8000
+  bufsize_kbps: 12000
+
+sparse_attn:
+  mode: "on"
+  dense_layers: [0, 49]
+  win_frames: 4
+  halo_frames: 4
+  anchor_frames: 1
+  sink_video_stride: 2

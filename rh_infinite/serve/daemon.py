@@ -72,16 +72,16 @@ class ResidentModelServer:
         # cuBLAS / CUDAGraph / P2P IPC state never migrates across FastAPI worker threads.
         self._gpu_exec = ThreadPoolExecutor(max_workers=1, thread_name_prefix="rh-gpu-main")
         self._abort_lock = threading.Lock()
-        self._abort_ids: set[str] = set()
+        self._abort_ids: dict[str, float] = {}
         self._shm_gc_lock = threading.Lock()
         self._shm_issued: deque[tuple[float, str]] = deque()
 
         self._rgb_shm_pool: ShmRingPool | None = None
         self._wav_shm_pool: ShmRingPool | None = None
         if init_shm_pools:
-            # 6 pre-faulted ring slots guarantee zero overwrite for live zero-copy mmap readers
-            # (1 server write + 1 driver main + <=3 egress queue = 5 < 6).
-            self._rgb_shm_pool = ShmRingPool(num_slots=6, slot_bytes=400 * 1024 * 1024, prefix="h3rgb_")
+            # 6 pre-faulted 560 MiB ring slots guarantee zero overwrite and zero page-faults
+            # up to 1080x1920 85f RGB24 (~529 MiB) for live zero-copy mmap readers.
+            self._rgb_shm_pool = ShmRingPool(num_slots=6, slot_bytes=560 * 1024 * 1024, prefix="h3rgb_")
             self._wav_shm_pool = ShmRingPool(num_slots=6, slot_bytes=4 * 1024 * 1024, prefix="h3wav_")
 
     @property
@@ -97,7 +97,7 @@ class ResidentModelServer:
 
     def _write_rgb_shm(self, arr: np.ndarray) -> ShmArrayRef:
         if self._rgb_shm_pool is None:
-            self._rgb_shm_pool = ShmRingPool(num_slots=6, slot_bytes=400 * 1024 * 1024, prefix="h3rgb_")
+            self._rgb_shm_pool = ShmRingPool(num_slots=6, slot_bytes=560 * 1024 * 1024, prefix="h3rgb_")
         ref = self._rgb_shm_pool.write(arr)
         if not ref.pooled:
             self._record_shm(ref.name)
@@ -146,8 +146,13 @@ class ResidentModelServer:
             self._shm_issued.append((time.time(), name))
 
     def request_abort(self, abort_id: str) -> None:
+        now = time.monotonic()
         with self._abort_lock:
-            self._abort_ids.add(abort_id)
+            # Reap any stale abort IDs older than 60s so post-finish abort races never leak memory
+            if len(self._abort_ids) > 32:
+                cutoff = now - 60.0
+                self._abort_ids = {k: ts for k, ts in self._abort_ids.items() if ts >= cutoff}
+            self._abort_ids[abort_id] = now
 
     def _is_aborted(self, abort_id: str | None) -> bool:
         if not abort_id:
@@ -159,7 +164,7 @@ class ResidentModelServer:
         if not abort_id:
             return
         with self._abort_lock:
-            self._abort_ids.discard(abort_id)
+            self._abort_ids.pop(abort_id, None)
 
     def health_payload(self) -> HealthResponse:
         st, _ = self.lease.status()
@@ -223,6 +228,15 @@ class ResidentModelServer:
             if callable(build_fn):
                 dt = round(time.perf_counter() - float(prepared["t0"]), 4)
                 return build_fn(req, prepared["prefix_id"], prepared["pre"], bool(prepared["cache_hit"]), dt)
+        if prepared is not None and not prepared.get("resolved"):
+            media_fn = getattr(self.adapter, "prepare_prefix_media_off_lock", None)
+            if callable(media_fn):
+                prepared = media_fn(req, prepared)
+                if prepared is not None and prepared.get("resolved"):
+                    build_fn = getattr(self.adapter, "_build_prefix_response", None)
+                    if callable(build_fn):
+                        dt = round(time.perf_counter() - float(prepared["t0"]), 4)
+                        return build_fn(req, prepared["prefix_id"], prepared["pre"], bool(prepared["cache_hit"]), dt)
         return self.run_on_gpu_thread(self.encode_prefix, req, prepared=prepared)
 
     def generate_window(self, req: WindowGenerateRequest) -> WindowGenerateResponse:

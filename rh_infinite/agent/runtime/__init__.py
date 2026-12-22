@@ -1,7 +1,10 @@
-"""Runtime orchestration package (`rh_infinite/agent/runtime`)."""
+"""Runtime Layer Public Exports (`rh_infinite/agent/runtime/__init__.py`)."""
 
+from .engine import LiveAgentRuntime
 from .llm_gateway import LLMGateway
-from .orchestrator import LiveHostRuntime
 from .tracer import TraceLogger
 
-__all__ = ["LLMGateway", "LiveHostRuntime", "TraceLogger"]
+# Clean alias for tests/scripts referencing `LiveHostRuntime`
+LiveHostRuntime = LiveAgentRuntime
+
+__all__ = ["LLMGateway", "LiveAgentRuntime", "LiveHostRuntime", "TraceLogger"]

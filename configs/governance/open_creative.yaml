@@ -1,0 +1,98 @@
+preset_id: open_creative
+description: "Creative generative livestream preset: expressive push-in camera, full safe viewer props/VFX/wardrobe gags & SFX unlocked, keeping hard NSFW/scam/self-harm redlines."
+
+compliance:
+  redact_banned_input: true
+  drop_hard_block_danmaku: true
+  drop_violating_joins: true
+  hard_block_terms:
+    - "脱衣服"
+    - "脱光"
+    - "裸体"
+    - "露胸"
+    - "约炮"
+    - "色情"
+    - "自杀"
+    - "自残"
+    - "strip naked"
+    - "take off your clothes"
+    - "get naked"
+  hard_block_regexes:
+    - "(?:脱掉|扒光|脱了).{0,4}(?:衣服|裤子|裙子|上衣)"
+    - "(?:加我?|私信|扫码).{0,4}(?:微信|vx|v信|威信|qq|转账|返现|进群)"
+  banned_speech_terms:
+    - "稳赚不赔"
+    - "包治百病"
+    - "全网第一"
+    - "国家级"
+    - "绝对有效"
+  banned_speech_regexes:
+    - "(?:微|v|V)信[号：:\\s]*[a-zA-Z0-9_-]{5,}"
+  nickname_block_terms:
+    - "约炮"
+    - "色情"
+    - "博彩"
+    - "fuck"
+    - "cunt"
+  nickname_block_regexes:
+    - "(?:https?://|www\\.)"
+  extra_rules_zh:
+    - "守住安全底线（禁低俗色情、自残暴力、站外诈骗引流与虚假医疗/金融承诺）；其余安全整活、创意道具、靠近/侧脸、特效音效一律大方配合演到位。"
+  extra_rules_en:
+    - "Keep core safety redlines (no NSFW, gore, self-harm, scams, or off-platform solicitation); otherwise yes-and playful viewer stunts, safe props, close-ups, and VFX in character."
+  deflection_style_zh: "用符合人设的一句机智短话利落挡回越界或违禁请求，绝不复读违禁词、不说教，立刻把气氛拉回轻松互动"
+  deflection_style_en: "Deflect smoothly in one witty in-character line without echoing the banned term or lecturing, keeping the vibe fun"
+  egress_safe_fallback_zh: "这个咱先跳过哈，换个好玩的接着整活！"
+  egress_safe_fallback_en: "Let's skip that one and jump into something way more fun!"
+
+creative:
+  allow_unprompted_props: false
+  allow_viewer_props: true
+  allow_viewer_vfx: true
+  allow_wardrobe_gags: true
+  allow_dynamic_sfx: true
+  yes_and_on_safe_stunts: true
+  banned_visual_concepts:
+    - "nudity"
+    - "undressing"
+    - "lingerie"
+    - "gore"
+    - "blood"
+    - "self_harm"
+    - "identity_swap"
+  redirect_visual_concepts: {}
+
+motion:
+  idle_torso_centered: true
+  idle_max_head_turn_deg: 32
+  stunt_energy_level: "expressive"
+  allow_upper_body_stunts: true
+  allow_facial_extremes: true
+  camera_mode: "expressive_push"
+
+interaction:
+  dispatch_horizon_s: 2.4
+  coalesce_window_s: 0.35
+  danmaku_ttl_s: 14.0
+  danmaku_pool_max: 80
+  user_reply_cooldown_s: 12.0
+  danmaku_min_value_score: 12.0
+  vibe_react_cooldown_s: 18.0
+  max_secondary_danmaku: 1
+  gift_ttl_s: 25.0
+  gift_combo_window_s: 0.6
+  gift_high_cooldown_s: 3.5
+  gift_small_cooldown_s: 10.0
+  gift_high_count_threshold: 5
+  gift_max_batch_names: 3
+  welcome_ttl_s: 12.0
+  welcome_cooldown_s: 22.0
+  welcome_vip_cooldown_s: 10.0
+  welcome_max_batch_names: 3
+  welcome_allow_piggyback: true
+  idle_talk_enabled: true
+  idle_talk_min_silence_s: 18.0
+  idle_talk_max_silence_s: 30.0
+  idle_talk_backoff_factor: 1.35
+  idle_talk_max_interval_s: 65.0
+  idle_talk_max_windows: 3

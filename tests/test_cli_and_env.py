@@ -66,6 +66,30 @@ def test_studio_config_profiles_precedence_and_redaction(monkeypatch: pytest.Mon
     c640 = load_studio_config(profile="640p_9x16_rt")
     assert (c640.engine.width, c640.engine.height) == (640, 1152)
     assert c640.sparse_attn.should_enable(640, 1152) is False
+    assert (c640.engine.latent_frames, c640.engine.idle_latent_frames) == (27, 27)
+    assert c640.engine.target_text_tokens >= 1344
+
+    c640_turbo = load_studio_config(profile="640p_9x16_turbo")
+    assert (c640_turbo.engine.width, c640_turbo.engine.height) == (640, 1152)
+    assert c640_turbo.sparse_attn.should_enable(640, 1152) is True
+    assert (c640_turbo.engine.latent_frames, c640_turbo.engine.idle_latent_frames) == (27, 22)
+    assert c640_turbo.engine.target_text_tokens >= 1344
+    assert c640_turbo.encoder.target_fps == 30
+    assert c640_turbo.encoder.gop_frames == 30
+
+    c1080_turbo = load_studio_config(profile="1080p_9x16_turbo")
+    assert (c1080_turbo.engine.width, c1080_turbo.engine.height) == (640, 1152)
+    assert (c1080_turbo.engine.output_width, c1080_turbo.engine.output_height) == (1080, 1920)
+    assert c1080_turbo.engine.sr_model == "span_2x"
+    assert c1080_turbo.encoder.target_fps == 30
+    assert c1080_turbo.encoder.ofa_grid == 4
+
+    c1080_vfx = load_studio_config(profile="1080p_9x16_vfx")
+    assert (c1080_vfx.engine.width, c1080_vfx.engine.height) == (640, 1152)
+    assert (c1080_vfx.engine.output_width, c1080_vfx.engine.output_height) == (1080, 1920)
+    assert c1080_vfx.engine.sr_model == "nvvfx_vsr"
+    assert c1080_vfx.engine.sr_quality == "HIGHBITRATE_ULTRA"
+    assert c1080_vfx.encoder.target_fps == 30
 
     monkeypatch.setenv("H3_WEB_PORT", "8899")
     c_env = load_studio_config(profile="768p_9x16_rt")
@@ -154,3 +178,37 @@ def test_doctor_and_download_dry_run_on_cpu(capsys: pytest.CaptureFixture[str]) 
     assert "LBH-123-AI/Minimax_h3_latent_Upscaler" in out_dl
     assert "rh_h3_infinite_exp4c_g080_nvfp4.safetensors" in out_dl
     assert "sensenova_realita_v1_nvfp4.safetensors" in out_dl
+
+
+def test_ofa_rational_step_planner_zero_drift() -> None:
+    from rh_infinite.common.egress.ofa_interp import plan_rational_steps
+
+    prev_in = -1
+    out_k = 0
+    total_in = 0
+    total_out = 0
+    # Asymmetric speech (68f) + idle (51f) stream over 200 windows (~8+ minutes)
+    for n in [68, 51, 51, 68, 51] * 40:
+        ops, prev_in, out_k = plan_rational_steps(prev_in, out_k, n, src_fps=24, dst_fps=30)
+        assert len(ops) == n
+        chunk_out = sum(len(alphas) + (1 if emit_exact else 0) for _, alphas, emit_exact in ops)
+        total_in += n
+        total_out += chunk_out
+        assert total_out == out_k
+        assert abs(total_out / 30.0 - total_in / 24.0) <= (1.0 / 30.0) + 1e-9
+    # Verify exact 4:5 rational cadence on first 5 frames (0, 0.8, 1.6, 2.4, 3.2, 4.0)
+    ops5, _, ok5 = plan_rational_steps(-1, 0, 5, src_fps=24, dst_fps=30)
+    assert ok5 == 6
+    assert ops5[0] == (0, [], True)
+    assert ops5[1][1] == [pytest.approx(0.8)] and ops5[1][2] is False
+    assert ops5[4][1] == [pytest.approx(0.2)] and ops5[4][2] is True
+
+
+def test_span_weights_resolver(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from rh_infinite.common.upscale_span import resolve_span_weights_path
+
+    p = tmp_path / "custom_span.safetensors"
+    monkeypatch.setenv("H3_SPAN_PATH", str(p))
+    assert resolve_span_weights_path() == p.resolve()
+    explicit = tmp_path / "override.safetensors"
+    assert resolve_span_weights_path(explicit) == explicit.resolve()

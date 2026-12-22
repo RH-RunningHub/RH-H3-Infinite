@@ -438,6 +438,8 @@ class CP2RingDeCoSparseAttention:
 
                 if self.use_cuda_graphs:
                     cs = r["compute"]
+                    gpool = torch.cuda.graph_pool_handle()
+                    b["gpool"] = gpool
                     for is_sp, mode_key, n_ch in ((False, "dense", N_CHUNKS), (True, "sparse", 2)):
                         mc = b[mode_key]
                         for gname, fn in (
@@ -448,13 +450,13 @@ class CP2RingDeCoSparseAttention:
                             ("g_merge", lambda s=is_sp: self._exec_merge(d, r, b, s)),
                         ):
                             g = torch.cuda.CUDAGraph()
-                            with torch.cuda.graph(g, stream=cs):
+                            with torch.cuda.graph(g, pool=gpool, stream=cs):
                                 fn()
                             mc[gname] = g
                         mc["g_rem"] = []
                         for c in range(n_ch):
                             g = torch.cuda.CUDAGraph()
-                            with torch.cuda.graph(g, stream=cs):
+                            with torch.cuda.graph(g, pool=gpool, stream=cs):
                                 self._exec_remote_chunk(d, r, b, c, is_sp)
                             mc["g_rem"].append(g)
                     torch.cuda.synchronize(d)
@@ -684,4 +686,19 @@ class CP2RingDeCoSparseAttention:
     def close(self):
         self.block.synchronize()
         self.block.attention_stage = self.original
+        for d, b in enumerate(self.bufs):
+            with torch.cuda.device(d):
+                for mode_key in ("dense", "sparse"):
+                    mc = b.get(mode_key)
+                    if not isinstance(mc, dict):
+                        continue
+                    for gname in ("g1", "g2", "g3", "g4_loc", "g_merge"):
+                        g = mc.pop(gname, None)
+                        if g is not None:
+                            g.reset()
+                    for g in mc.pop("g_rem", ()):
+                        if g is not None:
+                            g.reset()
+                b.pop("gpool", None)
+                torch.cuda.synchronize(d)
         self.bufs.clear()

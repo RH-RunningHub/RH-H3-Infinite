@@ -1,66 +1,205 @@
-"""Shared Bilingual Live Host & Director Agent Package (`rh_infinite.agent`).
+"""RH-Agent — Unified Single-Track Window-Native Livestream Agent Framework (`rh_infinite/agent`).
 
-Powers BOTH engines (`RH-H3 Infinite` and `SenseNova-Realita SM120`) with:
-  - 3-Lane asynchronous `LiveHostRuntime` / `LiveEvolutionBrain`
-  - `RealitaLiveDirector` / `RealitaPromptCompiler` (tiered mobility + singing envelope)
-  - Graceful `HostPackage` grounding (`assets_installed` detection + download hints)
-  - Official MiniMax-H3 skill pack (`OfficialSkillPack`)
-  - Sanitized OpenAI-compatible `H3LLMClient` + `LLMGateway`
+Single clean architecture powering ALL engines (MiniMax-H3 & SenseNova-Realita), with:
+  - First-class Host Character Library Management Framework (`HostRegistry`, `HostPackage v2`)
+  - Single typed controllable hyperparameter tree (`AgentHyperparams`)
+  - Hardened platform governance (`GovernancePolicy`, precompiled regexes, 1-shot fail-closed guard)
+  - 4-channel livelock-free Attention Arbiter (`BroadcastArbiter`, `PerceptionBus`, `nlu`)
+  - Single-prefix KV-cached `WindowBrain` (speech onset, 0ms parallel continuation, non-looping
+    living 3-beat idle arcs with auto stunt exit, breathable adaptive idle talk)
+  - Commit-on-Air transactional memory & continuous 4D `AffectModel`
+  - Thin engine compilers (`H3PromptCompiler`, `RealitaPromptCompiler`)
 """
 
-from .compiler import H3PromptCompiler, VisualPostureTracker, genderize_en, sanitize_spoken_zh, sanitize_visual_intent
+from .cognition import AffectModel, WindowBrain, classify_reply_depth
+from .compilers import (
+    CompiledPrompt,
+    EngineCompiler,
+    H3PromptCompiler,
+    RealitaPromptCompiler,
+    RealitaSegment,
+    SessionControlPoller,
+    compile_realita_global_text,
+    compile_warmup_h3_prompt,
+    env_motion_clause,
+    extract_prompt_sections,
+    genderize_en,
+    make_audio_polish,
+)
 from .grounding import (
     ASSETS_INSTALL_HINT,
     HOST_ALIASES,
+    HOSTS_DIR,
+    HostRegistry,
+    HostValidationReport,
     check_host_assets,
+    get_default_registry,
     list_hosts,
     list_hosts_metadata,
     load_host_package,
     resolve_host_asset,
     verify_prefix_parity,
 )
-from .live_evolution import LiveEvolutionBrain, compile_physical_h3_prompt, set_active_scene
-from .llm_client import H3LLMClient, LLMCallResult, LLMConfig, extract_json_object
-from .official_skill import OfficialSkillPack, load_official_h3_skills
-from .runtime import LLMGateway, LiveHostRuntime
-from .schema import HostPackage
-
-
-def __getattr__(name: str):
-    if name in ("RealitaLiveDirector", "RealitaPromptCompiler", "RealitaSegment"):
-        from . import realita_agent
-
-        return getattr(realita_agent, name)
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
+from .memory import TransactionalMemoryStore
+from .perception import (
+    BroadcastArbiter,
+    PerceptionBus,
+    count_speech_chars,
+    count_speech_units,
+    is_pronounceable_nickname,
+    parse_raw_event,
+)
+from .prompts import (
+    build_system_prompt,
+    guard_spoken_egress,
+    inspect_bundle_ingress,
+    sanitize_camera_en,
+    sanitize_sfx_en,
+    sanitize_spoken_text,
+    sanitize_visual_intent,
+)
+from .runtime import LiveAgentRuntime, LiveHostRuntime, LLMGateway, TraceLogger
+from .schema import (
+    DEFAULT_GOVERNANCE_PRESET,
+    ActiveTurnContext,
+    AffectState,
+    AgentHyperparams,
+    AgentTrace,
+    AudienceEvent,
+    BroadcastMode,
+    BroadcastState,
+    CompliancePolicy,
+    CreativeStuntPolicy,
+    DanmakuEvent,
+    EngineFeedbackEvent,
+    EpisodeRecord,
+    EventPriority,
+    GiftEvent,
+    GovernancePolicy,
+    HostPackage,
+    HostPersonaSpec,
+    InteractionPolicy,
+    LLMHyperparams,
+    LiveControlParams,
+    MemoryHyperparams,
+    MotionBoundsPolicy,
+    MotionEnvelope,
+    PerceivedBundle,
+    PhysicalSceneState,
+    PresenceBeat,
+    PresenceUISpec,
+    RenderPlan,
+    RhythmHyperparams,
+    RoomState,
+    RuntimeHyperparams,
+    ScoringHyperparams,
+    StageCmdEvent,
+    TurnPosition,
+    ViewerJoinEvent,
+    ViewerProfile,
+    VisualAnchor,
+    VisualExprState,
+    VocalProfile,
+    VoiceInputEvent,
+    WindowBeat,
+    governance_from_dict,
+    list_governance_presets,
+    load_governance_policy,
+)
 
 __all__ = [
-    "ASSETS_INSTALL_HINT",
-    "H3LLMClient",
-    "H3PromptCompiler",
-    "HOST_ALIASES",
-    "HostPackage",
-    "LLMCallResult",
-    "LLMConfig",
-    "LLMGateway",
-    "LiveEvolutionBrain",
+    # Runtime & Brain
+    "LiveAgentRuntime",
     "LiveHostRuntime",
-    "OfficialSkillPack",
-    "RealitaLiveDirector",
+    "LLMGateway",
+    "TraceLogger",
+    "WindowBrain",
+    "AffectModel",
+    "classify_reply_depth",
+    # Compilers & Driver Helpers
+    "CompiledPrompt",
+    "EngineCompiler",
+    "H3PromptCompiler",
     "RealitaPromptCompiler",
     "RealitaSegment",
-    "VisualPostureTracker",
-    "check_host_assets",
-    "compile_physical_h3_prompt",
-    "extract_json_object",
+    "SessionControlPoller",
+    "compile_realita_global_text",
+    "compile_warmup_h3_prompt",
+    "env_motion_clause",
+    "extract_prompt_sections",
     "genderize_en",
+    "make_audio_polish",
+    # Host Character Library Management Framework
+    "ASSETS_INSTALL_HINT",
+    "HOST_ALIASES",
+    "HOSTS_DIR",
+    "HostRegistry",
+    "HostValidationReport",
+    "get_default_registry",
+    "load_host_package",
     "list_hosts",
     "list_hosts_metadata",
-    "load_host_package",
-    "load_official_h3_skills",
     "resolve_host_asset",
-    "sanitize_spoken_zh",
-    "sanitize_visual_intent",
-    "set_active_scene",
+    "check_host_assets",
     "verify_prefix_parity",
+    # Perception, Memory & Prompts
+    "BroadcastArbiter",
+    "PerceptionBus",
+    "parse_raw_event",
+    "count_speech_chars",
+    "count_speech_units",
+    "is_pronounceable_nickname",
+    "TransactionalMemoryStore",
+    "build_system_prompt",
+    "guard_spoken_egress",
+    "inspect_bundle_ingress",
+    "sanitize_camera_en",
+    "sanitize_sfx_en",
+    "sanitize_spoken_text",
+    "sanitize_visual_intent",
+    # Schema
+    "DEFAULT_GOVERNANCE_PRESET",
+    "ActiveTurnContext",
+    "AffectState",
+    "AgentHyperparams",
+    "AgentTrace",
+    "AudienceEvent",
+    "BroadcastMode",
+    "BroadcastState",
+    "CompliancePolicy",
+    "CreativeStuntPolicy",
+    "DanmakuEvent",
+    "EngineFeedbackEvent",
+    "EpisodeRecord",
+    "EventPriority",
+    "GiftEvent",
+    "GovernancePolicy",
+    "HostPackage",
+    "HostPersonaSpec",
+    "InteractionPolicy",
+    "LLMHyperparams",
+    "MemoryHyperparams",
+    "MotionBoundsPolicy",
+    "MotionEnvelope",
+    "PerceivedBundle",
+    "PhysicalSceneState",
+    "PresenceBeat",
+    "PresenceUISpec",
+    "RenderPlan",
+    "RhythmHyperparams",
+    "RoomState",
+    "RuntimeHyperparams",
+    "ScoringHyperparams",
+    "StageCmdEvent",
+    "TurnPosition",
+    "ViewerJoinEvent",
+    "ViewerProfile",
+    "VisualAnchor",
+    "VisualExprState",
+    "VocalProfile",
+    "VoiceInputEvent",
+    "WindowBeat",
+    "governance_from_dict",
+    "list_governance_presets",
+    "load_governance_policy",
 ]

@@ -1,186 +1,349 @@
-"""Thread-safe multi-source `PerceptionBus` (JSONL inbox + programmatic API + ASR/feedback ready)."""
+"""Hardened Thread-Safe Perception Event Bus (`rh_infinite/agent/perception/bus.py`).
+
+Fixes all 5 bus bugs found in audit:
+  1. Deterministic SHA1 `user_id` computed AFTER extracting `parsed_nick` from `"XXX进入了直播间"`
+     (no cross-restart `hash()` salt drift; no joiner UID collision!).
+  2. Partial-line safe JSONL tailer (only advances `_inbox_pos` on complete `\\n`-terminated lines!).
+  3. Safe numeric/type coercion in `parse_raw_event()` (malformed `count:""` or `ts:"bad"` NEVER traps polling!).
+  4. Honors `gift_high_count_threshold` instead of hardcoding `cnt >= 5`.
+  5. Event-driven `wait_for_event(timeout_s)` Condition variable eliminates 100Hz busy-polling in runtime!
+"""
 
 from __future__ import annotations
 
+import hashlib
 import json
+import re
 import threading
 import time
+import uuid
 from collections import deque
 from pathlib import Path
 from typing import Any
 
 from ..schema.events import (
+    AudienceEvent,
     DanmakuEvent,
     EngineFeedbackEvent,
     EventPriority,
     GiftEvent,
-    InputEvent,
     StageCmdEvent,
     ViewerJoinEvent,
     VoiceInputEvent,
 )
+from .nlu import ANONYMOUS_NICKNAMES
+
+# Platform bridge join messages often arrive as type="chat" (`"杜甫进入了直播间"`, `"Alex joined the live"`).
+_CHAT_JOIN_TEXT_RE = re.compile(
+    r"^\s*(?P<nick>.{1,36}?)\s*"
+    r"(?:进入了直播间|进入直播间|进入房间|来到了直播间|来了直播间|加入直播间|joined\s+the\s+(?:live|stream|room))\s*[!！。.~～]*$",
+    re.I,
+)
 
 
-def parse_raw_event(raw: dict[str, Any]) -> InputEvent | None:
-    """Convert raw Web/JSONL dict into a strongly typed `InputEvent` (supports v2 & legacy formats)."""
-    etype = str(raw.get("type", "danmaku")).strip().lower()
-    ts = float(raw.get("ts") or time.time())
-    uid = str(raw.get("user_id") or "").strip()
-    nick = str(raw.get("nickname") or "").strip()
-    if not nick:
-        nick = uid if uid else "观众"
-    if not uid:
-        uid = f"u_{abs(hash(nick)) % 100000:05d}"
+def _deterministic_uid(nick: str) -> str:
+    h = hashlib.sha1(nick.encode("utf-8", errors="ignore")).hexdigest()[:10]
+    return f"u_{h}"
 
-    if etype in ("gift",):
+
+def _safe_float(val: Any, default: float) -> float:
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return default
+
+
+def _safe_int(val: Any, default: int) -> int:
+    try:
+        return int(float(val))
+    except (TypeError, ValueError):
+        return default
+
+
+def parse_raw_event(
+    raw: dict[str, Any],
+    *,
+    gift_high_count_threshold: int = 5,
+) -> AudienceEvent | None:
+    """Normalize an external JSON dict (Web Studio, Douyin/Bilibili bridge, CLI) into a typed `AudienceEvent`."""
+    if not isinstance(raw, dict):
+        return None
+    et = str(raw.get("type", "chat")).strip().lower()
+    ts = _safe_float(raw.get("ts"), time.time())
+    eid = str(raw.get("event_id") or uuid.uuid4().hex[:10])
+    raw_nick = str(raw.get("nickname") or raw.get("user") or "").strip()
+    raw_uid = str(raw.get("user_id") or "").strip()
+    returning = bool(raw.get("is_returning_fan", False))
+
+    if et in ("silent", "quiet"):
+        text = str(raw.get("text") or "").strip()
+        return StageCmdEvent(kind="quiet", text=text, user_id=raw_uid or "viewer", nickname=raw_nick, ts=ts, event_id=eid)
+
+    if et in ("stage_cmd", "stage", "cmd"):
+        kind = str(raw.get("kind") or raw.get("cmd") or "topic").strip().lower()
+        text = str(raw.get("text") or "").strip()
+        extra = raw.get("extra") if isinstance(raw.get("extra"), dict) else {}
+        return StageCmdEvent(
+            kind=kind,
+            text=text,
+            user_id=raw_uid or "director",
+            nickname=raw_nick,
+            ts=ts,
+            event_id=eid,
+            extra=dict(extra),
+        )
+
+    if et == "gift":
         gname = str(raw.get("gift_name") or "").strip()
         note = str(raw.get("note") or raw.get("text") or "").strip()
         if not gname:
-            # Backward compatibility with legacy `{type: "gift", text: "请你喝杯冰柠檬茶..."}`
             gname = note[:16] if note else "小礼物"
-        cnt = max(1, int(raw.get("count", 1)))
-        tier = str(raw.get("value_tier", "high" if cnt >= 5 else "normal"))
+            note = ""
+        cnt = max(1, _safe_int(raw.get("count"), 1))
+        raw_tier = str(raw.get("value_tier") or "").strip().lower()
+        if raw_tier in ("super", "high", "small"):
+            tier = raw_tier
+        else:
+            tier = "high" if cnt >= max(1, int(gift_high_count_threshold)) else "small"
+        prio = EventPriority.CRITICAL if tier in ("high", "super") else EventPriority.HIGH
+        uid = raw_uid or (_deterministic_uid(raw_nick) if raw_nick else f"u_{eid[:8]}")
         return GiftEvent(
             gift_name=gname,
             count=cnt,
             note=note,
+            user_id=uid,
+            nickname=raw_nick,
             value_tier=tier,
-            user_id=uid,
-            nickname=nick,
             ts=ts,
-            priority=EventPriority.CRITICAL,
+            event_id=eid,
+            priority=prio,
         )
 
-    if etype in ("silent", "quiet", "stage_cmd"):
-        kind = "quiet" if etype in ("silent", "quiet") else str(raw.get("kind", "topic"))
-        return StageCmdEvent(
-            kind=kind,
-            text=str(raw.get("text", "")).strip(),
-            user_id=uid,
-            nickname=nick,
-            ts=ts,
-            priority=EventPriority.HIGH,
-        )
-
-    if etype == "join":
+    if et in ("join", "enter", "member", "viewer_join"):
+        uid = raw_uid or (_deterministic_uid(raw_nick) if raw_nick else f"u_{eid[:8]}")
         return ViewerJoinEvent(
             user_id=uid,
-            nickname=nick,
-            is_returning_fan=bool(raw.get("is_returning_fan", False)),
+            nickname=raw_nick,
             ts=ts,
-            priority=EventPriority.NORMAL if raw.get("is_returning_fan") else EventPriority.LOW,
+            event_id=eid,
+            priority=EventPriority.HIGH if returning else EventPriority.BACKGROUND,
+            is_returning_fan=returning,
         )
 
-    if etype == "voice":
-        txt = str(raw.get("transcript") or raw.get("text") or "").strip()
-        if not txt:
+    if et == "voice":
+        transcript = str(raw.get("transcript") or raw.get("text") or "").strip()
+        if not transcript:
             return None
+        uid = raw_uid or (_deterministic_uid(raw_nick) if raw_nick else f"u_{eid[:8]}")
         return VoiceInputEvent(
-            transcript=txt,
+            transcript=transcript,
             user_id=uid,
-            nickname=nick,
+            nickname=raw_nick,
             is_final=bool(raw.get("is_final", True)),
-            prosody_hint=str(raw.get("prosody_hint", "")),
+            prosody_hint=str(raw.get("prosody_hint") or "").strip(),
             ts=ts,
-            priority=EventPriority.CRITICAL,
+            event_id=eid,
         )
 
-    if etype == "feedback":
-        return EngineFeedbackEvent(
-            window_id=int(raw.get("window_id", -1)),
-            aired_text=str(raw.get("aired_text", "")),
-            audio_rms=float(raw.get("audio_rms", 0.0)),
-            seam_score=float(raw.get("seam_score", 0.0)),
-            rtf=float(raw.get("rtf", 0.0)),
-            actual_tail_s=float(raw.get("actual_tail_s", 0.0)),
-            ts=ts,
-        )
-
-    # Default: public-chat danmaku ("chat" or "danmaku")
-    txt = str(raw.get("text", "")).strip()
-    if not txt:
+    # Default: danmaku / chat (auto-classify platform bridge `"XXX进入了直播间"` BEFORE computing UID!)
+    text = str(raw.get("text") or "").strip()
+    if not text:
         return None
+    m_join = _CHAT_JOIN_TEXT_RE.match(text)
+    if m_join:
+        parsed_nick = m_join.group("nick").strip().lstrip("@")
+        eff_nick = raw_nick if (raw_nick and raw_nick.lower() not in ANONYMOUS_NICKNAMES) else parsed_nick
+        uid = raw_uid or (_deterministic_uid(eff_nick) if eff_nick else f"u_{eid[:8]}")
+        return ViewerJoinEvent(
+            user_id=uid,
+            nickname=eff_nick,
+            ts=ts,
+            event_id=eid,
+            priority=EventPriority.HIGH if returning else EventPriority.BACKGROUND,
+            is_returning_fan=returning,
+        )
+
+    uid = raw_uid or (_deterministic_uid(raw_nick) if raw_nick else f"u_{eid[:8]}")
     return DanmakuEvent(
-        text=txt,
+        text=text,
         user_id=uid,
-        nickname=nick,
+        nickname=raw_nick,
         ts=ts,
-        priority=EventPriority.HIGH,
-        raw_channel=str(raw.get("channel", "web_chat")),
+        event_id=eid,
+        priority=EventPriority.HIGH if returning else EventPriority.NORMAL,
+        is_returning_fan=returning,
     )
 
 
 class PerceptionBus:
-    """Atomic, zero-loss event ingestion bus combining file-backed JSONL inbox and direct pushes."""
+    """Thread-safe event bus with partial-line-safe JSONL tailing and Condition wakeup."""
 
-    def __init__(self, inbox_path: str | Path | None = None) -> None:
-        self.inbox_path = Path(inbox_path) if inbox_path is not None else None
+    def __init__(
+        self,
+        inbox_path: str | Path | None = None,
+        *,
+        max_event_age_s: float = 90.0,
+        gift_high_count_threshold: int = 5,
+    ) -> None:
+        self.inbox_path: Path | None = Path(inbox_path) if inbox_path else None
+        self.max_event_age_s = float(max_event_age_s)
+        self.gift_high_count_threshold = max(1, int(gift_high_count_threshold))
+
+        self._lock = threading.Lock()
+        self._cv = threading.Condition(self._lock)
+        self._events: deque[AudienceEvent] = deque(maxlen=512)
+        self._feedback: deque[EngineFeedbackEvent] = deque(maxlen=64)
         self._inbox_pos: int = 0
-        self._file_lock = threading.Lock()
-        self._q_lock = threading.Lock()
-        self._pending: deque[InputEvent] = deque()
-        self._feedback: deque[EngineFeedbackEvent] = deque(maxlen=32)
+        self._last_inbox_mtime_ns: int = -1
+        self._last_inbox_size: int = -1
 
-    def push(self, event: InputEvent) -> None:
-        """Directly push a typed event (API, ASR, EngineFeedback, or unit test)."""
-        with self._q_lock:
-            if isinstance(event, EngineFeedbackEvent):
-                self._feedback.append(event)
-            else:
-                self._pending.append(event)
+        if self.inbox_path is not None and self.inbox_path.exists():
+            try:
+                st = self.inbox_path.stat()
+                self._inbox_pos = st.st_size
+                self._last_inbox_size = st.st_size
+                self._last_inbox_mtime_ns = st.st_mtime_ns
+            except OSError:
+                self._inbox_pos = 0
 
-    def push_raw(self, raw: dict[str, Any]) -> InputEvent | None:
-        ev = parse_raw_event(raw)
+    def set_gift_high_count_threshold(self, threshold: int) -> None:
+        with self._lock:
+            self.gift_high_count_threshold = max(1, int(threshold))
+
+    def push_event(self, ev: AudienceEvent) -> None:
+        with self._cv:
+            self._events.append(ev)
+            self._cv.notify_all()
+
+    def push_raw(self, raw: dict[str, Any]) -> AudienceEvent | None:
+        ev = parse_raw_event(raw, gift_high_count_threshold=self.gift_high_count_threshold)
         if ev is not None:
-            self.push(ev)
+            self.push_event(ev)
         return ev
 
-    def poll_inbox_file(self) -> int:
-        """Atomically read any newly appended lines from `inbox_path` into the queue (ZERO drops!)."""
-        if self.inbox_path is None or not self.inbox_path.exists():
-            return 0
-        parsed: list[InputEvent] = []
-        with self._file_lock:
-            with self.inbox_path.open("r", encoding="utf-8") as f:
-                f.seek(self._inbox_pos)
-                for line in f:
-                    s = line.strip()
-                    if not s:
-                        continue
-                    try:
-                        obj = json.loads(s)
-                    except json.JSONDecodeError:
-                        continue
-                    if isinstance(obj, dict):
-                        ev = parse_raw_event(obj)
-                        if ev is not None:
-                            parsed.append(ev)
-                self._inbox_pos = f.tell()
-        if not parsed:
-            return 0
-        with self._q_lock:
-            for ev in parsed:
-                if isinstance(ev, EngineFeedbackEvent):
-                    self._feedback.append(ev)
-                else:
-                    self._pending.append(ev)
-        return len(parsed)
+    def push_feedback(self, fb: EngineFeedbackEvent) -> None:
+        with self._lock:
+            self._feedback.append(fb)
 
-    def drain(self) -> list[InputEvent]:
-        """Poll file + atomically drain all currently queued audience/stage events."""
-        self.poll_inbox_file()
-        with self._q_lock:
-            if not self._pending:
-                return []
-            out = list(self._pending)
-            self._pending.clear()
+    def drain_feedback(self) -> list[EngineFeedbackEvent]:
+        with self._lock:
+            out = list(self._feedback)
+            self._feedback.clear()
             return out
 
     def latest_feedback(self) -> EngineFeedbackEvent | None:
-        with self._q_lock:
+        with self._lock:
             return self._feedback[-1] if self._feedback else None
 
-    def has_pending(self) -> bool:
+    def poll_inbox_file(self) -> int:
+        """Non-blocking stat-guarded JSONL tailer (only reads when file size/mtime changed; never drops partial lines!)."""
+        if self.inbox_path is None:
+            return 0
+        try:
+            st = self.inbox_path.stat()
+        except OSError:
+            return 0
+
+        with self._cv:
+            st_ino = int(getattr(st, "st_ino", 0))
+            if (
+                st_ino == getattr(self, "_last_inbox_ino", 0)
+                and st.st_size == self._last_inbox_size
+                and st.st_mtime_ns == self._last_inbox_mtime_ns
+            ):
+                return 0
+            if st_ino != getattr(self, "_last_inbox_ino", 0) or st.st_size < self._inbox_pos:
+                self._inbox_pos = 0
+            start_pos = self._inbox_pos
+            thresh = self.gift_high_count_threshold
+
+            added_evs: list[AudienceEvent] = []
+            new_pos = start_pos
+            now_t = time.time()
+            try:
+                with self.inbox_path.open("rb") as f:
+                    f.seek(start_pos)
+                    while True:
+                        line_bytes = f.readline()
+                        if not line_bytes:
+                            break
+                        # Partial-line protection: if writer hasn't flushed '\n', stop and retry next poll!
+                        if not line_bytes.endswith(b"\n"):
+                            break
+                        new_pos = f.tell()
+                        line = line_bytes.decode("utf-8", errors="ignore").strip()
+                        if not line:
+                            continue
+                        try:
+                            obj = json.loads(line)
+                        except json.JSONDecodeError:
+                            continue
+                        if not isinstance(obj, dict):
+                            continue
+                        ts = _safe_float(obj.get("ts"), now_t)
+                        if self.max_event_age_s > 0 and (now_t - ts) > self.max_event_age_s:
+                            continue
+                        ev = parse_raw_event(obj, gift_high_count_threshold=thresh)
+                        if ev is not None:
+                            added_evs.append(ev)
+            except OSError:
+                return 0
+
+            self._inbox_pos = new_pos
+            self._last_inbox_ino = st_ino
+            self._last_inbox_size = st.st_size
+            self._last_inbox_mtime_ns = st.st_mtime_ns
+            if added_evs:
+                self._events.extend(added_evs)
+                self._cv.notify_all()
+            return len(added_evs)
+
+    def peek_has_events(self) -> bool:
+        """Pure read-only non-mutating check for buffered or unread inbox events (safe from watcher threads!)."""
+        with self._lock:
+            if self._events:
+                return True
+            inbox_p = self.inbox_path
+            pos = self._inbox_pos
+        if inbox_p is not None:
+            try:
+                st = inbox_p.stat()
+                if st.st_size > pos:
+                    return True
+            except OSError:
+                pass
+        return False
+
+    def drain(self) -> list[AudienceEvent]:
         self.poll_inbox_file()
-        with self._q_lock:
-            return bool(self._pending)
+        with self._lock:
+            if not self._events:
+                return []
+            out = list(self._events)
+            self._events.clear()
+            return out
+
+    def wait_for_event(self, timeout_s: float = 0.08) -> None:
+        """Sleep efficiently on Condition until an event arrives or timeout elapses (eliminates 100Hz spin)."""
+        self.poll_inbox_file()
+        with self._cv:
+            if self._events:
+                return
+            self._cv.wait(timeout=max(0.01, timeout_s))
+
+    def wake(self) -> None:
+        with self._cv:
+            self._cv.notify_all()
+
+    def clear(self, *, seek_eof: bool = True) -> None:
+        with self._cv:
+            self._events.clear()
+            if seek_eof and self.inbox_path is not None and self.inbox_path.exists():
+                try:
+                    st = self.inbox_path.stat()
+                    self._inbox_pos = st.st_size
+                    self._last_inbox_size = st.st_size
+                    self._last_inbox_mtime_ns = st.st_mtime_ns
+                except OSError:
+                    pass
+            self._cv.notify_all()

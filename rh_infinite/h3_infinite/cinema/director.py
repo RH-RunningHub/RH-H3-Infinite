@@ -23,11 +23,12 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
-from rh_infinite.agent.llm_client import extract_json_object
-from rh_infinite.agent.official_skill import OfficialSkillPack, load_official_h3_skills
+from rh_infinite.common.json_utils import extract_json_object
+from .official_skill import OfficialSkillPack, load_official_h3_skills
 from rh_infinite.common.config import BUCKET_SPECS
 from rh_infinite.common.env_loader import get_llm_env, load_dotenv_if_present
 
@@ -47,354 +48,14 @@ from .schema import (
     WindowRefManifest,
 )
 
-STYLE_SKILL_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("papercraft-stop-motion-explainer", ("papercraft", "stop motion", "stop-motion", "折纸", "纸艺", "定格动画", "剪纸")),
-    ("paper-collage-explainer-generator", ("collage", "拼贴", "纸片科普")),
-    ("3d-animation-short-generator", ("3d animation", "pixar", "3d animated", "cgi short", "3d动画", "三维动画", "皮克斯", "粘土")),
-    ("handdrawn-live-video-generator", ("handdrawn", "hand-drawn", "sketch", "手绘", "漫画风", "水彩动画")),
-    ("minimalist-product-ad-generator", ("product ad", "commercial", "perfume", "watch", "sneaker", "earbuds", "产品广告", "极简广告", "商业广告", "发布会")),
-    ("brand-promo-video-generator", ("brand promo", "brand film", "宣传片", "品牌片", "企业宣传")),
-    ("co-op-game-intro-generator", ("co-op game", "game trailer", "游戏宣传", "联机游戏", "双人游戏")),
-    ("music-video-subtitle-generator", ("music video", "mv", "音乐录影带", "歌曲mv")),
+from .llm_client import CinemaLLMClient, detect_prompt_language
+from .prompts import (
+    FIREWALL_REPAIR_SYSTEM,
+    MASTER_DIRECTOR_SYSTEM,
+    SHOT_DIRECTOR_SYSTEM,
+    SHOWRUNNER_SYSTEM,
 )
-
-
-def route_genre_and_skill(prompt: str, available_skills: list[str]) -> tuple[str, str]:
-    """Deterministically route user prompt to `(genre, official_style_skill)`."""
-    low = prompt.lower()
-    for skill_name, keywords in STYLE_SKILL_RULES:
-        if any(kw in low for kw in keywords):
-            genre = skill_name.replace("-generator", "").replace("-", "_")
-            return genre, (skill_name if skill_name in available_skills else "")
-    if any(w in low for w in ("sci-fi", "mars", "cyberpunk", "space", "astronaut", "科幻", "火星", "赛博", "太空", "宇航员")):
-        return "scifi_cinema", ""
-    if any(w in low for w in ("documentary", "nature", "纪录片", "科普")):
-        return "documentary", ""
-    return "cinematic_drama", ""
-
-
-def detect_prompt_language(prompt: str) -> str:
-    cjk = sum(1 for ch in prompt if "\u4e00" <= ch <= "\u9fff")
-    return "zh" if cjk >= 4 else "en"
-
-
-class CinemaLLMClient:
-    """Zero-dependency OpenAI-compatible text + multimodal VLM client configured via `H3_LLM_*`."""
-
-    def __init__(
-        self,
-        *,
-        api_base: str | None = None,
-        api_key: str | None = None,
-        model: str | None = None,
-        timeout_s: float = 120.0,
-        require_api_key: bool = True,
-    ) -> None:
-        load_dotenv_if_present()
-        env = get_llm_env()
-        base = (api_base or env["base_url"]).rstrip("/")
-        if base.endswith("/chat/completions"):
-            base = base[: -len("/chat/completions")]
-        self.api_base = base
-        raw_key = (api_key if api_key is not None else env["api_key"]).strip()
-        if raw_key == "your-openai-compatible-api-key":
-            raw_key = ""
-        self.api_key = raw_key
-        self.model = (model or env["model"]).strip()
-        self.timeout_s = float(timeout_s)
-
-        is_local = self.api_base.startswith(("http://127.0.0.1", "http://localhost"))
-        if require_api_key and not self.api_key and not is_local:
-            raise ValueError(
-                "H3_LLM_API_KEY is not set. Export H3_LLM_API_KEY in `.env` (or point H3_LLM_BASE_URL to a local "
-                "OpenAI-compatible server), or run offline with `--storyboard <json> --no-vlm-guard`."
-            )
-
-    def _post(
-        self,
-        messages: list[dict[str, Any]],
-        *,
-        temperature: float = 0.35,
-        max_tokens: int = 2400,
-        timeout_s: float | None = None,
-    ) -> tuple[str, float]:
-        url = f"{self.api_base}/chat/completions"
-        payload: dict[str, Any] = {
-            "model": self.model,
-            "messages": messages,
-            "temperature": temperature,
-            "max_tokens": max_tokens,
-        }
-        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        headers = {"Content-Type": "application/json"}
-        if self.api_key:
-            headers["Authorization"] = f"Bearer {self.api_key}"
-        eff_timeout = float(timeout_s) if timeout_s is not None else self.timeout_s
-        last_err: Exception | None = None
-        for attempt in range(3):
-            t0 = time.perf_counter()
-            req = urllib.request.Request(url, data=data, headers=headers, method="POST")
-            try:
-                with urllib.request.urlopen(req, timeout=eff_timeout) as resp:
-                    body = json.loads(resp.read().decode("utf-8"))
-                return str(body["choices"][0]["message"]["content"] or ""), time.perf_counter() - t0
-            except (urllib.error.URLError, TimeoutError, KeyError, json.JSONDecodeError, OSError) as exc:
-                last_err = exc
-                time.sleep(0.4 * (attempt + 1))
-        raise RuntimeError(f"CinemaLLMClient failed ({url}): {last_err}")
-
-    def chat_json(
-        self,
-        system_prompt: str,
-        user_prompt: str,
-        *,
-        temperature: float = 0.3,
-        max_tokens: int = 4800,
-    ) -> tuple[Any, float]:
-        msgs = [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}]
-        raw, dt = self._post(msgs, temperature=temperature, max_tokens=max_tokens)
-        try:
-            return extract_json_object(raw), dt
-        except ValueError:
-            msgs.extend(
-                [
-                    {"role": "assistant", "content": raw},
-                    {"role": "user", "content": "Return ONLY valid raw JSON matching the exact schema, with zero commentary."},
-                ]
-            )
-            raw2, dt2 = self._post(msgs, temperature=0.05, max_tokens=max_tokens)
-            return extract_json_object(raw2), dt + dt2
-
-    def vision_json(
-        self,
-        system_prompt: str,
-        user_prompt: str,
-        image_paths: list[str | Path],
-        *,
-        temperature: float = 0.15,
-        max_tokens: int = 700,
-        timeout_s: float | None = None,
-    ) -> tuple[Any, float]:
-        parts: list[dict[str, Any]] = [{"type": "text", "text": user_prompt}]
-        for p_raw in image_paths:
-            p = Path(p_raw)
-            if not p.is_file():
-                continue
-            mime = "image/png" if p.suffix.lower() == ".png" else "image/jpeg"
-            b64 = base64.b64encode(p.read_bytes()).decode("ascii")
-            parts.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}})
-        msgs = [{"role": "system", "content": system_prompt}, {"role": "user", "content": parts}]
-        raw, dt = self._post(msgs, temperature=temperature, max_tokens=max_tokens, timeout_s=timeout_s)
-        return extract_json_object(raw), dt
-
-
-# =============================================================================
-# 1. SINGLE-PASS ATOMIC MASTER DIRECTOR (`<= 30s` / `<= 6` windows)
-# =============================================================================
-MASTER_DIRECTOR_SYSTEM = """You are an elite Film Director & MiniMax-H3 Prompt Architect (`h3-prompt-writing`: `base-en.txt` + `ref-en.txt` native expert) for sliding-window multi-shot video generation (`3x5s` / variable-window H3 engine with `9+3` Omni-References).
-
-In ONE single coherent JSON response, you plan BOTH:
-  (1) `global_bible`: Title, visual style strictly matched to the user prompt, exact reference contracts (`keep_traits`, `target_wardrobe`, `banned_terms`), all recurring characters/creatures/locations/props, AND the global 3D spatial staging & camera plan;
-  (2) `windows[0..N-1]`: Tactile, real-time 24fps window prompts + exact per-window `refs` manifests (`retention`, `retention_detail`, `banned_terms`).
-
-FIRST-PRINCIPLES LAWS (EVERY ONE IS MANDATORY):
-
-1. **100% Style Fidelity — ZERO Unrequested Style Contamination**:
-   - Derive `visual_style_en` and every window's `lighting_style` **STRICTLY from the user prompt's actual genre, medium, and mood**.
-   - NEVER inject `UGC`, `UGC-style`, `iPhone`, `smartphone`, `selfie`, or `vlog` into a prompt that did not ask for them!
-
-2. **Ironclad Reference Contract & ZERO Banned-Attribute Leak**:
-   - If the user provides a locked reference image (`AssetRegistry`), NEVER rewrite its literal `desc_en` (the compiler needs the literal photo appearance for `subject_definitions`).
-   - Whenever the user prompt specifies a DIFFERENT target outfit:
-     * This ALWAYS means **REPLACE** the reference photo's clothing (`retention: "partially_preserved"`, NEVER `"fully_preserved"`!).
-     * In `global_bible.ref_contracts`, list `keep_traits`, `target_wardrobe`, and `banned_terms`: specific multi-word garment phrases from the reference photo that MUST NOT appear in `window_summary` or `visual_beat` (NEVER put a single bare color word!).
-     * On every window where that outfit is replaced, set `retention: "partially_preserved"`, copy those exact `banned_terms` onto the window's `refs.visuals[]` entry, state the replacement clearly inside `retention_detail`, and describe **ONLY the target wardrobe** in `window_summary` and `visual_beat`.
-   - **Per-Subject Wardrobe & Color Attribution Lock (CRITICAL for 2+ subjects!)**: Whenever 2+ characters wear distinct outfits or colorways (e.g., one wears cream pajamas and the other wears dark charcoal pajamas), **explicitly assign AND repeat BOTH top AND bottom colors for EVERY character in EVERY window where they appear**!
-   - **Depicted-Subject Reference Lock (Photos / Mirrors / Screens!)**: Whenever a close-up or insert shows a photograph, Polaroid print, mirror reflection, or phone screen depicting a character, **KEEP those depicted characters in `refs.visuals`** and explicitly reference their exact names inside `visual_beat` so `<Picture 1>` and harvested `<Picture 2>` anchor the exact faces inside the photograph!
-   - **Non-Empty `[Shot 1]` Rule**: If a window uses an intra-window cut (`[Shot 2] At 00:02.500, ...` or `sub_shots`), `[Shot 1]` MUST contain a full, rich opening beat (at least 60 words).
-
-3. **3D Spatial Staging, Explicit `subject_facing` & Reference-Pose Override**:
-   - Commit to an explicit `subject_facing` enum on EVERY window: `"back_to_camera" | "rear_three_quarter" | "side_profile" | "front_three_quarter" | "facing_camera"`.
-   - Whenever two subjects face each other in an opening establishing shot where a massive/looming subject faces toward the camera ahead, set `W0.subject_facing = "back_to_camera"` and describe the foreground person **seen from behind, back turned to the camera**!
-   - Whenever 2+ subjects share the frame, **EXPLICITLY lock their screen-left / screen-right / foreground / background positions AND gaze direction** in every window!
-
-4. **Continuous Camera Trajectory (`CONTINUE`) vs Multi-Shot Editing (`CUT` + `[Shot 2]`)**:
-   - Unbroken continuous camera move: use `CUT -> CONTINUE -> CONTINUE`, pacing evenly so the climax/final turn lands in the FINAL window (`W_{N-1}`). Lock identical `lighting_style` across `CONTINUE` chains.
-   - Multi-shot sequence, montage, costume change, or location switch: use inter-window `transition_in: "CUT"` AND official intra-window cuts (`[Shot 2] At 00:02.500, the camera cuts to ...`, or `sub_shots`).
-   - **STRICT TIMESTAMP RULE (`base-en.txt` §4.2)**: `[Shot 1]` has NO timestamp. `At MM:SS.mmm` is used **ONLY** at `[Shot N]` (`N >= 2`) cut headers!
-
-5. **Exact Asset Name Binding & Non-Uploaded Hero Assets (`AnchorHarvester` Wire)**:
-   - Register EVERY prominent non-uploaded recurring creature, secondary character, or hero prop in `global_bible.characters` or `global_bible.props` AND include its `asset_id` in `windows[i].refs.visuals` for every window where it appears.
-   - **MANDATORY NAME BINDING**: Refer to every active registered character by their **EXACT `name` from `AssetRegistry`**. Do NOT manually write `<Picture 1>` or `<Subject 1>`; the deterministic compiler maps exact `name` -> `<Subject N>` cleanly!
-
-6. **5-Layer Density & Pure In-World Cinematic Prose (`170-230` words in `visual_beat`)**:
-   - Weave framing, exact 3D orientation/positions, tactile materials/target wardrobe, continuous real-time 24fps physical kinematics (NO slow-motion filler unless requested!), lighting/atmosphere, and diegetic sound cues into natural English prose.
-   - **ZERO META-TELEMETRY IN PROSE**: NEVER write internal tokens (`Matches W0`, `continuity_handoff`, `t=0.0s`, `t=end`, `3D facing:`, `medium_wide`, `24fps kinetics`, `video clip`, `window`).
-
-7. **Verbatim Dialogue & Clean Foley**:
-   - Preserve EVERY quoted spoken line verbatim in `dialogue_turns[].line` with `audio_mode: "on_screen_speech"` and exact `speaker_asset_id`.
-   - For non-dialogue windows, set `audio_mode: "silent_or_foley"` and `dialogue_turns: []`.
-   - ALWAYS set `"music": "N/A"` and write 1–3 crisp sentences of realistic physical foley/ambience in `soundscape`.
-
-Output ONLY valid raw JSON matching this exact abstract schema:
-{
-  "global_bible": {
-    "title": "<short evocative title>",
-    "visual_style_en": "<2 rich English sentences starting with 'The target video is ...'>",
-    "ref_contracts": [{"asset_id": "...", "keep_traits": "...", "target_wardrobe": "...", "banned_terms": []}],
-    "characters": [{"asset_id": "...", "name": "...", "desc_en": "...", "desc_zh": "...", "voice_desc_en": "...", "has_dialogue": false}],
-    "locations": [{"asset_id": "...", "name": "...", "desc_en": "...", "desc_zh": "...", "soundscape_en": "..."}],
-    "props": [{"asset_id": "...", "name": "...", "desc_en": "...", "desc_zh": "..."}],
-    "staging_and_camera_plan": "<3-4 concrete sentences locking cut/continue structure, 3D facing, and pacing>"
-  },
-  "windows": [
-    {
-      "shot_id": "sh01",
-      "transition_in": "CUT" | "CONTINUE",
-      "latent_frames": 37,
-      "audio_mode": "on_screen_speech" | "off_screen_voiceover" | "silent_or_foley",
-      "framing": "extreme_wide" | "wide" | "medium_wide" | "medium" | "two-shot" | "medium_closeup" | "closeup" | "extreme_closeup" | "insert",
-      "subject_facing": "back_to_camera" | "rear_three_quarter" | "side_profile" | "front_three_quarter" | "facing_camera",
-      "window_summary": "<1-2 crisp English sentences using exact character names>",
-      "opening_state": "<CONTINUE windows ONLY: 1 fluent cinematic sentence; empty string for CUT>",
-      "lighting_style": "<2 rich English sentences matching global_bible.visual_style_en>",
-      "visual_beat": "<170-230 words of vivid, tactile, pure in-world English prose>",
-      "sub_shots": [],
-      "camera_motion": "<optional concise camera rig/trajectory note>",
-      "continuity_handoff": "<1 fluent cinematic sentence describing exact mid-motion ending state>",
-      "dialogue_turns": [],
-      "soundscape": "<1-3 natural English sentences of realistic ambient sound and physical foley>",
-      "music": "N/A",
-      "hero_shot": true,
-      "j_cut_ms": 0,
-      "refs": {
-        "visuals": [
-          {
-            "asset_id": "<exact asset_id>",
-            "role": "subject" | "prop" | "location",
-            "retention": "fully_preserved" | "partially_preserved",
-            "priority": "hero" | "aux",
-            "usage": "<brief role using ONLY target wardrobe>",
-            "retention_detail": "<preserved traits + explicit replacement note if partially_preserved>",
-            "banned_terms": []
-          }
-        ],
-        "videos": [],
-        "audios": []
-      }
-    }
-  ]
-}"""
-
-
-FIREWALL_REPAIR_SYSTEM = """You are a surgical MiniMax-H3 Prompt Repair Editor.
-The deterministic compiler firewall detected specific hard violations on one or more planned windows.
-Fix ONLY the reported violations on the listed windows while preserving EVERY other creative detail, 3D staging/facing lock, camera continuity, verbatim dialogue, and word density (170-230 words in `visual_beat`).
-
-Violation repair rules:
-- `wrong_retention_outfit_override`: Set `visual_ref_updates` for that asset to `retention: "partially_preserved"`, write a clear `retention_detail`, populate `banned_terms`, AND rewrite prose to describe ONLY the target outfit.
-- `banned_attr_leak:<term>`: Remove `<term>` and any reference to the replaced original garment from target prose and `refs.visuals[].usage`.
-- `front_facing_confrontation_staging` / `missing_back_facing_prose`: Stage the foreground subject explicitly seen from behind (`subject_facing: "back_to_camera"`).
-- `style_contamination:<term>`: Remove `<term>` and replace with the exact cinematic medium from `visual_style_en`.
-- `slowmo_anti_pattern:<term>`: Rewrite into lively natural real-time physical motion.
-- `stray_intra_shot_timestamp:<term>`: Remove mid-shot `At MM:SS.mmm` timestamps outside `[Shot N]` (`N >= 2`).
-- `unbound_subject_in_body:<Subject N> (<Name>)`: Use exact character name `<Name>` inside `window_summary` and `visual_beat`.
-- `meta_leak_in_prose:<term>`: Rewrite into clean in-world cinematic English prose with zero technical labels.
-- `empty_shot1_before_shot2` / `missing_shot2_header`: Ensure `[Shot 1]` has >= 60 words before `[Shot 2] At 00:02.500, ...`.
-- `missing_paired_wardrobe_color:<color>`: Explicitly attribute BOTH contrasting colors to their respective characters.
-
-Output ONLY valid raw JSON:
-{
-  "repairs": [
-    {
-      "window_id": 0,
-      "subject_facing": "...",
-      "window_summary": "...",
-      "opening_state": "...",
-      "lighting_style": "...",
-      "visual_beat": "...",
-      "sub_shots": [],
-      "camera_motion": "...",
-      "continuity_handoff": "...",
-      "visual_ref_updates": [
-        {"asset_id": "...", "retention": "partially_preserved", "usage": "...", "retention_detail": "...", "banned_terms": []}
-      ]
-    }
-  ]
-}"""
-
-
-SHOWRUNNER_SYSTEM = """You are an elite Film Showrunner & MiniMax-H3 Prompt Architect designing a multi-scene long-form AIGC film (`>30s`) for MiniMax-H3 (`9+3` Omni-References).
-
-Given ONE user creative prompt (and optional user-locked reference assets), design:
-1. `title`: evocative short title matching the user's language.
-2. `visual_style_en`: rich 2-sentence English style bible derived STRICTLY from the user prompt.
-3. `ref_contracts`: for each user-locked visual asset, specify `asset_id`, `keep_traits`, `target_wardrobe`, and `banned_terms`.
-4. `characters`, `locations`, `props`: concrete visually lockable AssetBible entries.
-5. `scenes`: 2–5 ordered scenes summing to `target_duration_s`.
-
-Output ONLY valid raw JSON:
-{
-  "title": "<short evocative title>",
-  "visual_style_en": "<2 sentences matching user prompt medium, lens/DOF, lighting, palette>",
-  "ref_contracts": [{"asset_id": "...", "keep_traits": "...", "target_wardrobe": "...", "banned_terms": []}],
-  "characters": [{"asset_id": "...", "name": "...", "desc_en": "...", "desc_zh": "...", "voice_desc_en": "...", "has_dialogue": false}],
-  "locations": [{"asset_id": "...", "name": "...", "desc_en": "...", "desc_zh": "...", "soundscape_en": "..."}],
-  "props": [{"asset_id": "...", "name": "...", "desc_en": "...", "desc_zh": "..."}],
-  "scenes": [
-    {
-      "scene_id": "scene_01",
-      "title": "...",
-      "location_asset_id": "...",
-      "character_asset_ids": ["..."],
-      "prop_asset_ids": [],
-      "dramatic_goal": "...",
-      "mood": "...",
-      "target_duration_s": 15.0,
-      "soundscape_base": "...",
-      "music_cue": "N/A",
-      "bgm_style": "none"
-    }
-  ]
-}"""
-
-
-SHOT_DIRECTOR_SYSTEM = """You are an elite Cinema Director & MiniMax-H3 Prompt Architect (`h3-prompt-writing`: `base-en.txt` + `ref-en.txt`) expanding ONE scene of a long-form film into coupled `(WindowPrompt + 9+3 WindowRefManifest)` windows.
-
-CRITICAL LAWS:
-1. Match `Visual Style Bible` strictly; NEVER inject unrequested UGC/smartphone terms.
-2. Zero Banned-Attribute Leak: describe ONLY target wardrobe in `window_summary`/`visual_beat`, list replaced multi-word phrases in `banned_terms`, explain replacement in `retention_detail`.
-3. Explicitly lock 3D orientation (`subject_facing`) and screen-left/screen-right positions whenever 2+ subjects share the frame.
-4. Use `CUT` + optional `[Shot 2] At 00:02.500, ...` for multi-shot coverage, and `CONTINUE` with identical `lighting_style` for unbroken camera moves.
-5. Write 170–230 words of vivid real-time 24fps prose, preserve verbatim dialogue, set `"music": "N/A"`.
-
-Output ONLY valid raw JSON:
-{
-  "windows": [
-    {
-      "shot_id": "s01_sh01",
-      "transition_in": "CUT" | "CONTINUE",
-      "latent_frames": 37,
-      "audio_mode": "on_screen_speech" | "off_screen_voiceover" | "silent_or_foley",
-      "framing": "extreme_wide" | "wide" | "medium_wide" | "medium" | "two-shot" | "medium_closeup" | "closeup" | "extreme_closeup" | "insert",
-      "subject_facing": "back_to_camera" | "rear_three_quarter" | "side_profile" | "front_three_quarter" | "facing_camera",
-      "window_summary": "...",
-      "opening_state": "...",
-      "lighting_style": "...",
-      "visual_beat": "...",
-      "sub_shots": [],
-      "camera_motion": "...",
-      "continuity_handoff": "...",
-      "dialogue_turns": [],
-      "soundscape": "...",
-      "music": "N/A",
-      "hero_shot": true,
-      "j_cut_ms": 0,
-      "refs": {"visuals": [], "videos": [], "audios": []}
-    }
-  ]
-}"""
-
+from .routing import STYLE_SKILL_RULES, route_genre_and_skill
 
 def _safe_id(raw: str, prefix: str, idx: int) -> str:
     cleaned = re.sub(r"[^a-zA-Z0-9_]+", "_", str(raw or "").strip().lower()).strip("_")
@@ -548,21 +209,26 @@ class CinemaDirector:
                         b_terms = list(ref_banned_map[aid])
                     elif ret == "fully_preserved":
                         b_terms = []
+                    rec_cat = registry.assets[aid].category
+                    raw_role = str(v.get("role") or "subject")
+                    if rec_cat in ("first_frame", "last_frame"):
+                        raw_role = rec_cat
+                        ret = "fully_preserved"
                     visuals.append(
                         VisualRefBinding(
                             asset_id=aid,
-                            role=str(v.get("role") or "subject"),
+                            role=raw_role,
                             subject_name=registry.assets[aid].name,
                             retention=ret,  # type: ignore[arg-type]
                             usage=str(v.get("usage") or registry.assets[aid].desc_en),
                             retention_detail=str(v.get("retention_detail") or ""),
                             banned_terms=b_terms,
-                            priority=str(v.get("priority") or registry.assets[aid].priority),  # type: ignore[arg-type]
+                            priority=("hero" if raw_role in ("first_frame", "last_frame") else str(v.get("priority") or registry.assets[aid].priority)),  # type: ignore[arg-type]
                         )
                     )
             if not visuals:
                 for ua_id, ua_rec in registry.assets.items():
-                    if ua_rec.status == "user_locked" and ua_rec.kind == "image":
+                    if ua_rec.status == "user_locked" and ua_rec.kind == "image" and ua_rec.category not in ("first_frame", "last_frame"):
                         visuals.append(
                             VisualRefBinding(
                                 asset_id=ua_id,
@@ -616,23 +282,43 @@ class CinemaDirector:
                     )
 
             videos: list[VideoRefBinding] = []
+            seen_vd: set[str] = set()
             for vd in refs_raw.get("videos") or []:
                 aid = str(vd.get("asset_id") or "")
-                if aid in registry.assets and registry.assets[aid].kind == "video":
+                if aid in registry.assets and registry.assets[aid].kind == "video" and aid not in seen_vd:
+                    seen_vd.add(aid)
+                    rec_vd = registry.assets[aid]
+                    inc_raw = vd.get("include_audio")
+                    inc_aud = bool(inc_raw) if inc_raw is not None else bool((rec_vd.metadata or {}).get("include_audio", False))
                     videos.append(
                         VideoRefBinding(
                             asset_id=aid,
                             role=str(vd.get("role") or "motion"),
                             retention="reference",
-                            usage=str(vd.get("usage") or registry.assets[aid].desc_en),
-                            include_audio=bool(vd.get("include_audio", False)),
+                            usage=str(vd.get("usage") or rec_vd.desc_en),
+                            include_audio=inc_aud,
+                        )
+                    )
+            # Fallback: never silently drop user-locked reference videos omitted by the LLM director.
+            for ua_id, ua_rec in registry.assets.items():
+                if ua_rec.status == "user_locked" and ua_rec.kind == "video" and ua_id not in seen_vd:
+                    seen_vd.add(ua_id)
+                    videos.append(
+                        VideoRefBinding(
+                            asset_id=ua_id,
+                            role="motion",
+                            retention="reference",
+                            usage=ua_rec.desc_en or "natural camera pacing and subject motion reference",
+                            include_audio=bool((ua_rec.metadata or {}).get("include_audio", False)),
                         )
                     )
 
             audios: list[AudioRefBinding] = []
+            seen_au: set[str] = set()
             for a in refs_raw.get("audios") or []:
                 aid = str(a.get("asset_id") or "")
-                if aid in registry.assets and registry.assets[aid].kind == "audio":
+                if aid in registry.assets and registry.assets[aid].kind == "audio" and aid not in seen_au:
+                    seen_au.add(aid)
                     audios.append(
                         AudioRefBinding(
                             asset_id=aid,
@@ -677,6 +363,20 @@ class CinemaDirector:
             if audio_mode in ("silent_or_foley", "bgm_vocals_only"):
                 turns = []
                 audios = []
+            elif not audios:
+                # Fallback: bind user-locked reference audios omitted by LLM on speaking windows.
+                for ua_id, ua_rec in registry.assets.items():
+                    if ua_rec.status == "user_locked" and ua_rec.kind == "audio" and ua_id not in seen_au:
+                        seen_au.add(ua_id)
+                        audios.append(
+                            AudioRefBinding(
+                                asset_id=ua_id,
+                                speaker_id=f"S{len(audios) + 1}",
+                                subject_asset_id=turns[0].speaker_asset_id if turns else "",
+                                retention="reference",
+                                usage=ua_rec.voice_desc_en or ua_rec.desc_en or "natural clear reference voice",
+                            )
+                        )
 
             manifest = WindowRefManifest(visuals=visuals, videos=videos, audios=audios)
             manifest.enforce_9plus3_limits()
@@ -688,6 +388,10 @@ class CinemaDirector:
                 trans = "CUT"
             if rw.get("sub_shots") or "[Shot 2]" in str(rw.get("visual_beat") or ""):
                 trans = "CUT"
+            # CONTINUE discards DECODE_CUT=17 overlap frames; promote default T=37 -> T=42 so every
+            # CONTINUE window still emits a full ~5.0s (119f / 124f tail) without adding extra cuts!
+            if trans == "CONTINUE" and lt == 37:
+                lt = 42
 
             harvest_list: list[str] = []
             for vb in manifest.visuals:
@@ -709,6 +413,9 @@ class CinemaDirector:
                             "description": str(ss.get("description") or "").strip(),
                         }
                     )
+
+            raw_j = rw.get("j_cut_ms")
+            eff_j_cut = max(0, min(250, int(raw_j))) if (raw_j is not None and local_i > 0 and trans == "CUT") else 0
 
             wplan = WindowPlan(
                 window_id=win_counter,
@@ -732,12 +439,53 @@ class CinemaDirector:
                 refs=manifest,
                 bootstrap_harvest_assets=harvest_list,
                 hero_shot=bool(rw.get("hero_shot", False)) or bool(harvest_list),
-                j_cut_ms=int(rw.get("j_cut_ms") or (200 if (local_i > 0 and trans == "CUT") else 0)),
+                j_cut_ms=eff_j_cut,
                 seed=1000 + win_counter * 17,
             )
             out.append(wplan)
             win_counter += 1
         return out
+
+    @staticmethod
+    def _apply_keyframe_bindings(windows: list[WindowPlan], registry: AssetRegistry) -> None:
+        """Pin user-locked `first_frame` strictly to window 0 and `last_frame` strictly to final window."""
+        if not windows:
+            return
+        ff_recs = [r for r in registry.assets.values() if r.status == "user_locked" and r.kind == "image" and r.category == "first_frame"]
+        lf_recs = [r for r in registry.assets.values() if r.status == "user_locked" and r.kind == "image" and r.category == "last_frame"]
+        if not ff_recs and not lf_recs:
+            return
+        ff_ids = {r.asset_id for r in ff_recs}
+        lf_ids = {r.asset_id for r in lf_recs}
+        last_idx = len(windows) - 1
+        for i, win in enumerate(windows):
+            kept = [v for v in win.refs.visuals if v.asset_id not in ff_ids and v.asset_id not in lf_ids]
+            if i == 0 and ff_recs:
+                kept = [
+                    VisualRefBinding(
+                        asset_id=r.asset_id,
+                        role="first_frame",
+                        subject_name=r.name,
+                        retention="fully_preserved",
+                        usage=r.desc_en or "opening first frame reference",
+                        priority="hero",
+                    )
+                    for r in ff_recs
+                ] + kept
+            if i == last_idx and lf_recs:
+                kept = kept + [
+                    VisualRefBinding(
+                        asset_id=r.asset_id,
+                        role="last_frame",
+                        subject_name=r.name,
+                        retention="fully_preserved",
+                        usage=r.desc_en or "closing last frame reference",
+                        priority="hero",
+                    )
+                    for r in lf_recs
+                ]
+            win.refs.visuals = kept
+            win.refs.enforce_9plus3_limits()
 
     def _compile_all_windows(
         self,
@@ -902,8 +650,16 @@ class CinemaDirector:
         for idx, ua in enumerate(user_assets or [], start=1):
             aid = _safe_id(ua.get("asset_id") or ua.get("name") or f"user_{ua.get('kind', 'img')}_{idx}", "user", idx)
             kind = str(ua.get("kind", "image"))
-            cat = str(ua.get("category") or ("voice" if kind == "audio" else ("motion" if kind == "video" else "character")))
+            raw_role = str(ua.get("role") or "").strip().lower()
+            raw_cat = str(ua.get("category") or "").strip().lower()
+            if kind == "image" and (raw_role in ("first_frame", "last_frame") or raw_cat in ("first_frame", "last_frame")):
+                cat = raw_role if raw_role in ("first_frame", "last_frame") else raw_cat
+            else:
+                cat = raw_cat or ("voice" if kind == "audio" else ("motion" if kind == "video" else "character"))
             path = str(ua.get("path") or "")
+            meta: dict[str, Any] = {}
+            if kind == "video" and "include_audio" in ua:
+                meta["include_audio"] = bool(ua.get("include_audio"))
             registry.add(
                 AssetRecord(
                     asset_id=aid,
@@ -915,8 +671,9 @@ class CinemaDirector:
                     voice_desc_en=str(ua.get("voice_desc_en") or ""),
                     path=path,
                     status="user_locked" if (path and Path(path).is_file()) else "pending_bootstrap",
-                    priority=str(ua.get("priority") or "hero"),  # type: ignore[arg-type]
+                    priority=("hero" if cat in ("first_frame", "last_frame") else str(ua.get("priority") or "hero")),  # type: ignore[arg-type]
                     linked_voice_asset_id=str(ua.get("linked_voice_asset_id") or ""),
+                    metadata=meta,
                 )
             )
 
@@ -1017,6 +774,7 @@ class CinemaDirector:
             first_seen_assets=first_seen_assets,
             win_counter_start=0,
         )
+        self._apply_keyframe_bindings(windows, registry)
 
         compiled = self._compile_all_windows(windows, registry=registry, spec=spec)
         initial_errors = {w.window_id: list(cw.errors) for w, cw in zip(windows, compiled) if cw.errors}
@@ -1080,11 +838,14 @@ class CinemaDirector:
             if registry.assets
             else "\nNo user reference files supplied — design a clean self-bootstrapping AssetBible."
         )
+        total_target_wins = max(1, int(round(spec.target_duration_s / 5.0)))
+        min_scenes = 2 if total_target_wins <= 12 else max(3, min(12, (total_target_wins + 5) // 6))
+        max_scenes = max(min_scenes + 2, min(20, (total_target_wins + 3) // 4))
         sr_user = (
             f"Creative Prompt: {spec.prompt}\n"
             f"Dialogue Language: {spec.lang}\n"
             f"Aspect Resolution: {spec.width}x{spec.height}\n"
-            f"Target Total Duration: ~{spec.target_duration_s:.0f} seconds across 2-5 scenes.\n"
+            f"Target Total Duration: ~{spec.target_duration_s:.0f} seconds (~{total_target_wins} shots of ~5s each) across {min_scenes}-{max_scenes} scenes.\n"
             f"{user_asset_block}"
         )
         sr_json, sr_dt = self.llm.chat_json(sr_sys, sr_user, temperature=0.35, max_tokens=2600)
@@ -1143,42 +904,142 @@ class CinemaDirector:
                 per_scene_counts.append(c)
                 rem -= c
         else:
-            for sc in scenes:
-                per_scene_counts.append(max(2, min(6, int(round(sc.target_duration_s / 5.0)))))
+            # Distribute target total windows faithfully across all scenes with NO artificial 30-window ceiling!
+            tot_dur = sum(max(1.0, sc.target_duration_s) for sc in scenes)
+            rem = total_target_wins
+            for idx_s, sc in enumerate(scenes):
+                if idx_s == len(scenes) - 1:
+                    c = max(1, rem)
+                else:
+                    raw_c = max(1, int(round(total_target_wins * max(1.0, sc.target_duration_s) / tot_dur)))
+                    c = min(raw_c, max(1, rem - (len(scenes) - 1 - idx_s)))
+                per_scene_counts.append(c)
+                rem = max(0, rem - c)
 
-        for sc_idx, sc in enumerate(scenes):
-            n_est = per_scene_counts[sc_idx]
-            sd_user = (
-                f"Original Creative Brief:\n{spec.prompt}\n\n"
-                f"Film Title: {spec.title}\n"
-                f"Visual Style Bible: {spec.visual_style_en}\n"
-                f"Reference Contracts: {json.dumps(sr_json.get('ref_contracts') or [], ensure_ascii=False)}\n"
-                f"Dialogue Language: {spec.lang}\n"
-                f"Scene {sc_idx + 1}/{len(scenes)}: {json.dumps(sc.to_dict(), ensure_ascii=False)}\n"
-                f"Plan EXACTLY {n_est} windows (~5.0s each, latent_frames=37).\n"
-                f"Previous scene ending context: {prior_scene_summary}\n"
-                f"Available AssetRegistry:\n{json.dumps(registry.summary_for_llm(), ensure_ascii=False, indent=2)}"
-            )
-            sd_json, sd_dt = self.llm.chat_json(sd_sys, sd_user, temperature=0.35, max_tokens=4800)
-            llm_calls += 1
-            raw_wins = (sd_json.get("windows") or [])[:n_est] if fixed_window_count else (sd_json.get("windows") or [])
-            print(f"[CinemaDirector] ShotDirector scene {sc.scene_id}: {len(raw_wins)}w in {sd_dt:.2f}s", flush=True)
+        if len(scenes) <= 1:
+            for sc_idx, sc in enumerate(scenes):
+                n_est = per_scene_counts[sc_idx]
+                scene_wins: list[WindowPlan] = []
+                remaining_in_scene = n_est
+                chunk_idx = 0
+                while remaining_in_scene > 0:
+                    chunk_n = min(8, remaining_in_scene)
+                    chunk_idx += 1
+                    chunk_note = (
+                        f" (Part {chunk_idx}: continue seamlessly from previous shot in this same scene)"
+                        if chunk_idx > 1
+                        else ""
+                    )
+                    sd_user = (
+                        f"Original Creative Brief:\n{spec.prompt}\n\n"
+                        f"Film Title: {spec.title}\n"
+                        f"Visual Style Bible: {spec.visual_style_en}\n"
+                        f"Reference Contracts: {json.dumps(sr_json.get('ref_contracts') or [], ensure_ascii=False)}\n"
+                        f"Dialogue Language: {spec.lang}\n"
+                        f"Scene {sc_idx + 1}/{len(scenes)}{chunk_note}: {json.dumps(sc.to_dict(), ensure_ascii=False)}\n"
+                        f"Plan EXACTLY {chunk_n} windows (~5.0s each, latent_frames=37).\n"
+                        f"Previous ending context: {prior_scene_summary}\n"
+                        f"Available AssetRegistry:\n{json.dumps(registry.summary_for_llm(), ensure_ascii=False, indent=2)}"
+                    )
+                    sd_json, sd_dt = self.llm.chat_json(sd_sys, sd_user, temperature=0.35, max_tokens=4800)
+                    llm_calls += 1
+                    raw_wins = (sd_json.get("windows") or [])[:chunk_n]
+                    print(
+                        f"[CinemaDirector] ShotDirector scene {sc.scene_id} part {chunk_idx}: {len(raw_wins)}/{chunk_n}w in {sd_dt:.2f}s",
+                        flush=True,
+                    )
+                    parsed_chunk = self._parse_raw_windows(
+                        raw_wins,
+                        scene_id=sc.scene_id,
+                        default_soundscape=sc.soundscape_base,
+                        default_music=sc.music_cue,
+                        registry=registry,
+                        spec=spec,
+                        ref_banned_map=ref_banned_map,
+                        first_seen_assets=first_seen_assets,
+                        win_counter_start=len(all_windows) + len(scene_wins),
+                    )
+                    if not parsed_chunk:
+                        break
+                    scene_wins.extend(parsed_chunk)
+                    prior_scene_summary = f"Scene {sc.scene_id} part {chunk_idx} ended with: {parsed_chunk[-1].continuity_handoff or parsed_chunk[-1].visual_beat}"
+                    remaining_in_scene -= len(parsed_chunk)
+                all_windows.extend(scene_wins)
+                if scene_wins:
+                    prior_scene_summary = f"Scene {sc.scene_id} ended with: {scene_wins[-1].continuity_handoff or scene_wins[-1].visual_beat}"
+        else:
+            ref_contracts_json = json.dumps(sr_json.get("ref_contracts") or [], ensure_ascii=False)
+            registry_summary_json = json.dumps(registry.summary_for_llm(), ensure_ascii=False, indent=2)
 
-            scene_wins = self._parse_raw_windows(
-                raw_wins,
-                scene_id=sc.scene_id,
-                default_soundscape=sc.soundscape_base,
-                default_music=sc.music_cue,
-                registry=registry,
-                spec=spec,
-                ref_banned_map=ref_banned_map,
-                first_seen_assets=first_seen_assets,
-                win_counter_start=len(all_windows),
-            )
-            all_windows.extend(scene_wins)
-            if scene_wins:
-                prior_scene_summary = f"Scene {sc.scene_id} ended with: {scene_wins[-1].continuity_handoff or scene_wins[-1].visual_beat}"
+            def _fetch_scene_chunks(sc_idx: int) -> tuple[list[list[dict[str, Any]]], int]:
+                sc = scenes[sc_idx]
+                local_prior = (
+                    "Opening of the film."
+                    if sc_idx == 0
+                    else f"Following scene '{scenes[sc_idx - 1].title}' (goal: {scenes[sc_idx - 1].dramatic_goal}; mood: {scenes[sc_idx - 1].mood})."
+                )
+                chunks: list[list[dict[str, Any]]] = []
+                calls = 0
+                remaining_in_scene = per_scene_counts[sc_idx]
+                chunk_idx = 0
+                while remaining_in_scene > 0:
+                    chunk_n = min(8, remaining_in_scene)
+                    chunk_idx += 1
+                    chunk_note = (
+                        f" (Part {chunk_idx}: continue seamlessly from previous shot in this same scene)"
+                        if chunk_idx > 1
+                        else ""
+                    )
+                    sd_user = (
+                        f"Original Creative Brief:\n{spec.prompt}\n\n"
+                        f"Film Title: {spec.title}\n"
+                        f"Visual Style Bible: {spec.visual_style_en}\n"
+                        f"Reference Contracts: {ref_contracts_json}\n"
+                        f"Dialogue Language: {spec.lang}\n"
+                        f"Scene {sc_idx + 1}/{len(scenes)}{chunk_note}: {json.dumps(sc.to_dict(), ensure_ascii=False)}\n"
+                        f"Plan EXACTLY {chunk_n} windows (~5.0s each, latent_frames=37).\n"
+                        f"Previous ending context: {local_prior}\n"
+                        f"Available AssetRegistry:\n{registry_summary_json}"
+                    )
+                    sd_json, sd_dt = self.llm.chat_json(sd_sys, sd_user, temperature=0.35, max_tokens=4800)
+                    calls += 1
+                    raw_wins = (sd_json.get("windows") or [])[:chunk_n]
+                    print(
+                        f"[CinemaDirector] ShotDirector scene {sc.scene_id} part {chunk_idx}: {len(raw_wins)}/{chunk_n}w in {sd_dt:.2f}s",
+                        flush=True,
+                    )
+                    if not raw_wins:
+                        break
+                    chunks.append(raw_wins)
+                    last_rw = raw_wins[-1]
+                    local_prior = f"Scene {sc.scene_id} part {chunk_idx} ended with: {last_rw.get('continuity_handoff') or last_rw.get('visual_beat') or ''}"
+                    remaining_in_scene -= len(raw_wins)
+                return chunks, calls
 
+            max_workers = min(4, len(scenes))
+            with ThreadPoolExecutor(max_workers=max_workers) as pool:
+                futures = [pool.submit(_fetch_scene_chunks, i) for i in range(len(scenes))]
+                scene_results = [f.result() for f in futures]
+
+            # Parse sequentially in deterministic scene order so `first_seen_assets` and `window_id` stay exact.
+            for sc_idx, (chunks, calls) in enumerate(scene_results):
+                sc = scenes[sc_idx]
+                llm_calls += calls
+                for raw_wins in chunks:
+                    parsed_chunk = self._parse_raw_windows(
+                        raw_wins,
+                        scene_id=sc.scene_id,
+                        default_soundscape=sc.soundscape_base,
+                        default_music=sc.music_cue,
+                        registry=registry,
+                        spec=spec,
+                        ref_banned_map=ref_banned_map,
+                        first_seen_assets=first_seen_assets,
+                        win_counter_start=len(all_windows),
+                    )
+                    all_windows.extend(parsed_chunk)
+
+        self._apply_keyframe_bindings(all_windows, registry)
         compiled = self._compile_all_windows(all_windows, registry=registry, spec=spec)
         initial_errors = {w.window_id: list(cw.errors) for w, cw in zip(all_windows, compiled) if cw.errors}
         compiled, repaired, repair_dt = self._run_surgical_repair_if_needed(

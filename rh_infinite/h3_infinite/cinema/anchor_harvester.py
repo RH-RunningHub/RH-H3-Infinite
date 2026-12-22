@@ -174,7 +174,12 @@ class AnchorHarvester:
         shot2_path = shots_dir / f"w{win.window_id:03d}_shot2.png"
         end_path = shots_dir / f"w{win.window_id:03d}_end.png"
         Image.fromarray(rgb[best_i]).save(thumb_path)
-        Image.fromarray(rgb[shot2_i]).save(shot2_path)
+        if shot2_i == best_i:
+            import shutil
+
+            shutil.copy2(thumb_path, shot2_path)
+        else:
+            Image.fromarray(rgb[shot2_i]).save(shot2_path)
         Image.fromarray(rgb[-1]).save(end_path)
         win.thumbnail_png = str(thumb_path)
 
@@ -198,7 +203,9 @@ class AnchorHarvester:
             pick_i = shot2_i if use_s2 else best_i
             pick_sharp = shot2_sharp if use_s2 else sharp
             out_png = self.harvest_dir / f"{aid}.png"
-            Image.fromarray(rgb[pick_i]).save(out_png)
+            import shutil
+
+            shutil.copy2(shot2_path if use_s2 else thumb_path, out_png)
             registry.mark_ready(aid, out_png, window_id=win.window_id, locked=False)
             harvested["visuals"][aid] = {"path": str(out_png), "frame_idx": pick_i, "sharpness": pick_sharp}
 

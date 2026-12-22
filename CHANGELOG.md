@@ -1,5 +1,20 @@
 # Changelog
 
+## v1.1.0 — Single-Track Agent Refactor, 1080p VFX & Ref2 4-Canvas Residency
+
+### Highlights
+- **Single-Track Window-Native Agent (`rh_infinite/agent/`)**:
+  - Consolidated legacy dual-track orchestration and compiler forks into unified `LiveAgentRuntime`, `WindowBrain`, `H3PromptCompiler`, `RealitaPromptCompiler`, and `HostRegistry`.
+  - Added multi-emotion blending (`EMOTION_ACTIVE_THRESHOLD` / `EMOTION_DRAMATIC_THRESHOLD`), affect bias wiring, rollback history, and non-fantasy realistic guardrails.
+  - Added dialogue script-language guard (`_infer_spoken_lang_tag`), baseline voice-mode reset, `BroadcastArbiter` empty-`user_id` normalization/dedup/scenario isolation, Chinese phrase-boundary splitting, sub-beat micro-action variation, and preempted `solo_talk` pivot isolation.
+  - Replaced hardcoded `studio` / `indoor studio booth` phrases with scene-aware `_resolve_env_profile` (`outdoor` / `office_or_cafe` / `studio`), deduplicated per-trait `[Shot 1]` injection (`skin_makeup`, `lighting_fx`, `stage_bg`, `outfit`, `prop`), and added bounded `fx_ttl` decay for non-persisted try-on FX.
+- **Live Server & Ref2 Performance (`rh_infinite/serve/`, `rh_infinite/demo_web/`)**:
+  - Added 4-canvas co-residency for compact sparse Live prefixes (Base + Ref2 warm switching with zero eviction stalls) and split `prepare_media_gpu()` / `finish_gpu_encode()`.
+  - Added `1080p_9x16_vfx` & `turbo` profiles, multi-aspect Quick-Cast cropper + VLM `host.yaml` inference, enlarged Ref2 upload panel with quick chips, danmaku playback countdown badges, and `AB-BA` deadlock fix in `demo_web/app.py`.
+  - Added `ofa_interp` optical-flow interpolation and `upscale_span` support (`kernels/h3_native/h3_ofa_interp.cpp`, `rh_infinite/common/upscale_span.py`).
+- **Release Hygiene**:
+  - Added `.gitnexus/` to `.gitignore` and hygiene scan ignores, whitelisted active host voice WAVs (`linxi_yujie_zh.wav`, `yujie_warm_zh.wav`), removed unreferenced local duplicate assets, and sanitized `scripts/eval_live_agent.py`.
+
 ## v1.0.0 — Initial Open-Source Release of RH-H3-Infinite
 
 ### Highlights

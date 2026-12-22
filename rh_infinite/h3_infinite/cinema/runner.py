@@ -113,6 +113,7 @@ class CinemaRunner:
         on_event: EventCallback | None = None,
         bgm_path: Path | None = None,
         max_windows: int | None = None,
+        cancel_event: Any | None = None,
     ) -> dict[str, Any]:
         from ..single_gpu.two_pass import H3TwoPassEngine
 
@@ -136,9 +137,13 @@ class CinemaRunner:
         engine = H3TwoPassEngine(device=self.device)
         prev_hist_v: Any = None
         prev_hist_a: Any = None
+        prev_tail_rgb: Any = None
 
         try:
             for idx, win in enumerate(target_wins):
+                if cancel_event is not None and cancel_event.is_set():
+                    self._emit(on_event, {"type": "cancelled", "done_windows": len(telemetry), "total": n_wins})
+                    return {"cancelled": True, "done_windows": len(telemetry), "total_windows": n_wins}
                 next_trans = target_wins[idx + 1].transition_in if (idx + 1) < n_wins else "CUT"
                 is_last_in_chain = next_trans != "CONTINUE"
                 use_hist = (idx > 0) and (win.transition_in == "CONTINUE") and (prev_hist_v is not None)
@@ -173,12 +178,18 @@ class CinemaRunner:
                 win.compiled_prompt = cw.prompt
 
                 ref_images = [r.path for r in cw.ref_specs if r.kind == "image"]
+                ref_videos = [(r.path, bool(r.include_video_audio)) for r in cw.ref_specs if r.kind == "video"]
                 ref_audios = [r.path for r in cw.ref_specs if r.kind == "audio"]
-                ref_counts = {"images": len(ref_images), "videos": 0, "audios": len(ref_audios)}
+                has_any_audio_ref = bool(ref_audios) or any(has_a for _, has_a in ref_videos)
+                ref_counts = {"images": len(ref_images), "videos": len(ref_videos), "audios": len(ref_audios)}
 
                 n_initial = 2 if (plan.spec.enable_best_of_2 and win.hero_shot) else 1
+                aud_cut = DECODE_CUT if use_hist else 0
                 candidates: list[tuple[dict[str, Any], GuardResult, int]] = []
                 for c_i in range(n_initial):
+                    if cancel_event is not None and cancel_event.is_set():
+                        self._emit(on_event, {"type": "cancelled", "done_windows": len(telemetry), "total": n_wins})
+                        return {"cancelled": True, "done_windows": len(telemetry), "total_windows": n_wins}
                     c_seed = int(win.seed) + c_i * 101
                     out = engine.render_window(
                         prompt=cw.prompt,
@@ -187,16 +198,18 @@ class CinemaRunner:
                         latent_frames=win.latent_frames,
                         seed=c_seed,
                         ref_images=ref_images,
+                        ref_videos=ref_videos,
                         ref_audios=ref_audios,
                         tier=eff_tier,
                         two_pass=True,
                         with_hist=use_hist,
                         history_video=prev_hist_v if use_hist else None,
                         history_audio=prev_hist_a if use_hist else None,
+                        prev_tail_rgb=prev_tail_rgb if use_hist else None,
                         decode_pixels=True,
                         is_last=is_last_in_chain,
                         next_is_continue=(not is_last_in_chain),
-                        uses_audio_ref=bool(ref_audios),
+                        uses_audio_ref=has_any_audio_ref,
                     )
                     g = guard.inspect_window(
                         win=win,
@@ -205,18 +218,25 @@ class CinemaRunner:
                         registry=plan.registry,
                         world_state=world_state,
                         sr=out["sample_rate"],
+                        audio_cut_frames=aud_cut,
+                        mutate_world_state=False,
                     )
                     candidates.append((out, g, c_seed))
 
                 best_idx = max(range(len(candidates)), key=lambda i: (candidates[i][1].passed, candidates[i][1].score))
                 win_out, win_g, win_seed = candidates[best_idx]
+                if win_g.passed and win_g.vlm_observation:
+                    if win_g.vlm_observation.get("observed_end_state"):
+                        world_state.last_visual_summary = str(win_g.vlm_observation["observed_end_state"])
+                    if win_g.vlm_observation.get("lighting_notes"):
+                        world_state.lighting_notes = str(win_g.vlm_observation["lighting_notes"])
                 win.seed = win_seed
                 peak_vram_max = max(peak_vram_max, float(win_out["peak_vram_gib"]))
 
                 prev_hist_v = win_out["history_video_pub"]
                 prev_hist_a = win_out["history_audio_raw"]
+                prev_tail_rgb = win_out.get("vae_tail_rgb")
 
-                aud_cut = DECODE_CUT if use_hist else 0
                 harv = harvester.harvest_after_window(
                     win=win,
                     rgb=win_out["rgb"],
@@ -249,12 +269,25 @@ class CinemaRunner:
                 world_state.last_scene_id = win.scene_id
                 world_state.completed_windows += 1
 
+                dirty_ids = set(harv["visuals"].keys()) | set(harv["audios"].keys())
                 for j in range(idx + 1, len(plan.windows)):
-                    nt_j = plan.windows[j + 1].transition_in if (j + 1) < len(plan.windows) else "CUT"
-                    cw_j = compile_window_prompt_and_refs(
-                        plan.windows[j], registry=plan.registry, spec=plan.spec, next_window_transition=nt_j
+                    wj = plan.windows[j]
+                    uses_dirty = (
+                        any(b.asset_id in dirty_ids for b in wj.refs.visuals)
+                        or any(b.asset_id in dirty_ids for b in wj.refs.videos)
+                        or any(b.asset_id in dirty_ids for b in wj.refs.audios)
                     )
-                    plan.windows[j].compiled_prompt = cw_j.prompt
+                    if uses_dirty or (j == idx + 1 and wj.transition_in == "CONTINUE"):
+                        nt_j = plan.windows[j + 1].transition_in if (j + 1) < len(plan.windows) else "CUT"
+                        cw_j = compile_window_prompt_and_refs(
+                            wj,
+                            registry=plan.registry,
+                            spec=plan.spec,
+                            next_window_transition=nt_j,
+                            chain_style_header=self._chain_style_header(plan, wj),
+                            observed_end_state=(world_state.last_visual_summary if (j == idx + 1 and wj.transition_in == "CONTINUE") else ""),
+                        )
+                        wj.compiled_prompt = cw_j.prompt
                 plan.save(plan_path)
 
                 rec = {
@@ -315,19 +348,16 @@ class CinemaRunner:
     # ------------------------------------------------------------------
     # Multi-GPU Persistent Model Server Thin Client (`backend="serve"`)
     # ------------------------------------------------------------------
-    def _render_single_candidate_serve(
+    def _prepare_window_serve(
         self,
         *,
         owner: str,
         win: WindowPlan,
         plan: StoryboardPlan,
-        parent_handle_id: str | None,
-        is_last_in_chain: bool,
-        seed: int,
         next_transition: str,
         world_state: WorldState,
-        guard: CinemaQualityGuard,
-    ) -> tuple[Any, GuardResult, dict[str, Any]]:
+    ) -> tuple[Any, dict[str, Any]]:
+        """Compile prompt/refs and hoist `encode_prefix` once per window across Best-of-2/retries."""
         client = self._get_serve_client()
         chain_style = self._chain_style_header(plan, win)
         cw = compile_window_prompt_and_refs(
@@ -350,24 +380,62 @@ class CinemaRunner:
             owner=owner,
             cache_namespace="cinema",
         )
+        return cw, pfx
+
+    def _render_single_candidate_serve(
+        self,
+        *,
+        owner: str,
+        win: WindowPlan,
+        plan: StoryboardPlan,
+        parent_handle_id: str | None,
+        is_last_in_chain: bool,
+        seed: int,
+        next_transition: str,
+        world_state: WorldState,
+        guard: CinemaQualityGuard,
+        prepared: tuple[Any, dict[str, Any]] | None = None,
+        abort_id: str | None = None,
+    ) -> tuple[Any, GuardResult, dict[str, Any]]:
+        client = self._get_serve_client()
+        if prepared is None:
+            cw, pfx = self._prepare_window_serve(
+                owner=owner,
+                win=win,
+                plan=plan,
+                next_transition=next_transition,
+                world_state=world_state,
+            )
+        else:
+            cw, pfx = prepared
+        has_any_audio_ref = any(
+            (r.kind == "audio") or (r.kind == "video" and r.include_video_audio) for r in cw.ref_specs
+        )
+        tier_steps = {"2+2": 4, "3+3": 6, "4+4": 8}.get(self.tier, 6)
+        eff_steps = int(tier_steps)
+        eff_lt = min(42, int(win.latent_frames))
+        is_cont = (win.transition_in == "CONTINUE") and (parent_handle_id is not None)
         res = client.generate_window(
             owner=owner,
             prefix_id=pfx["prefix_id"],
             prompt=cw.prompt,
             width=plan.spec.width,
             height=plan.spec.height,
-            latent_frames=win.latent_frames,
+            latent_frames=eff_lt,
             seed=seed,
-            transition=win.transition_in if parent_handle_id else "CUT",
-            parent_handle_id=parent_handle_id if win.transition_in == "CONTINUE" else None,
+            transition="CONTINUE" if is_cont else "CUT",
+            parent_handle_id=parent_handle_id if is_cont else None,
             is_last=is_last_in_chain,
-            uses_audio_ref=any(r.kind == "audio" for r in cw.ref_specs),
-            sparse_mode="auto",
-            steps=plan.spec.steps,
+            uses_audio_ref=has_any_audio_ref,
+            sparse_mode="off",
+            steps=eff_steps,
+            abort_id=abort_id,
             stabilize={
-                "enable_spectral_cov": False,
-                "apply_deflicker": True,
-                "deflicker_reset": (win.transition_in != "CONTINUE") or (parent_handle_id is None),
+                "enable_spectral_cov": is_cont,
+                "spectral_blend": 0.25,
+                "profile": "stunt",
+                "apply_deflicker": False,
+                "deflicker_reset": (not is_cont),
             },
             engine_kwargs={"tier": self.tier},
         )
@@ -379,6 +447,8 @@ class CinemaRunner:
             registry=plan.registry,
             world_state=world_state,
             sr=res.sample_rate,
+            audio_cut_frames=(DECODE_CUT if is_cont else 0),
+            mutate_world_state=False,
         )
         meta = {
             "prefix_id": pfx["prefix_id"],
@@ -403,6 +473,7 @@ class CinemaRunner:
         bgm_path: Path | None = None,
         release_handles_on_finish: bool = False,
         max_windows: int | None = None,
+        cancel_event: Any | None = None,
     ) -> dict[str, Any]:
         from rh_infinite.serve.client import H3ModelServerError
 
@@ -428,6 +499,9 @@ class CinemaRunner:
 
         try:
             for idx, win in enumerate(target_wins):
+                if cancel_event is not None and cancel_event.is_set():
+                    self._emit(on_event, {"type": "cancelled", "done_windows": len(telemetry), "total": n_wins})
+                    return {"cancelled": True, "done_windows": len(telemetry), "total_windows": n_wins}
                 next_trans = target_wins[idx + 1].transition_in if (idx + 1) < n_wins else "CUT"
                 is_last_in_chain = next_trans != "CONTINUE"
                 parent_hid = (
@@ -437,6 +511,7 @@ class CinemaRunner:
                 )
 
                 win.status = "rendering"
+                base_abort_id = f"{owner}_w{win.window_id}"
                 self._emit(
                     on_event,
                     {
@@ -444,16 +519,38 @@ class CinemaRunner:
                         "window_id": win.window_id,
                         "index": idx,
                         "total": n_wins,
+                        "done_count": idx,
+                        "progress": int(round(10 + (idx / max(1, n_wins)) * 82)),
                         "shot_id": win.shot_id,
                         "transition": win.transition_in,
                         "latent_frames": win.latent_frames,
                         "backend": "serve",
+                        "abort_id": f"{base_abort_id}_c0",
                     },
                 )
 
+                prepared = self._prepare_window_serve(
+                    owner=owner,
+                    win=win,
+                    plan=plan,
+                    next_transition=next_trans,
+                    world_state=world_state,
+                )
                 candidates: list[tuple[Any, GuardResult, dict[str, Any]]] = []
                 n_initial = 2 if (plan.spec.enable_best_of_2 and win.hero_shot) else 1
                 for c_i in range(n_initial):
+                    if cancel_event is not None and cancel_event.is_set():
+                        c_hids = [c[0].handle_id for c in candidates if getattr(c[0], "handle_id", None)]
+                        if c_hids:
+                            try:
+                                client.release_handles(c_hids)
+                            except H3ModelServerError:
+                                pass
+                        self._emit(on_event, {"type": "cancelled", "done_windows": len(telemetry), "total": n_wins})
+                        return {"cancelled": True, "done_windows": len(telemetry), "total_windows": n_wins}
+                    c_abort_id = f"{base_abort_id}_c{c_i}"
+                    if c_i > 0:
+                        self._emit(on_event, {"type": "status", "stage": f"rendering_w{win.window_id}", "abort_id": c_abort_id})
                     res, g, meta = self._render_single_candidate_serve(
                         owner=owner,
                         win=win,
@@ -464,10 +561,23 @@ class CinemaRunner:
                         next_transition=next_trans,
                         world_state=world_state,
                         guard=guard,
+                        prepared=prepared,
+                        abort_id=c_abort_id,
                     )
                     candidates.append((res, g, meta))
 
                 if not any(g.passed for _, g, _ in candidates):
+                    if cancel_event is not None and cancel_event.is_set():
+                        c_hids = [c[0].handle_id for c in candidates if getattr(c[0], "handle_id", None)]
+                        if c_hids:
+                            try:
+                                client.release_handles(c_hids)
+                            except H3ModelServerError:
+                                pass
+                        self._emit(on_event, {"type": "cancelled", "done_windows": len(telemetry), "total": n_wins})
+                        return {"cancelled": True, "done_windows": len(telemetry), "total_windows": n_wins}
+                    r_abort_id = f"{base_abort_id}_retry"
+                    self._emit(on_event, {"type": "status", "stage": f"retrying_w{win.window_id}", "abort_id": r_abort_id})
                     res_r, g_r, meta_r = self._render_single_candidate_serve(
                         owner=owner,
                         win=win,
@@ -478,11 +588,18 @@ class CinemaRunner:
                         next_transition=next_trans,
                         world_state=world_state,
                         guard=guard,
+                        prepared=prepared,
+                        abort_id=r_abort_id,
                     )
                     candidates.append((res_r, g_r, meta_r))
 
                 best_idx = max(range(len(candidates)), key=lambda i: (candidates[i][1].passed, candidates[i][1].score))
                 win_res, win_g, win_meta = candidates[best_idx]
+                if win_g.passed and win_g.vlm_observation:
+                    if win_g.vlm_observation.get("observed_end_state"):
+                        world_state.last_visual_summary = str(win_g.vlm_observation["observed_end_state"])
+                    if win_g.vlm_observation.get("lighting_notes"):
+                        world_state.lighting_notes = str(win_g.vlm_observation["lighting_notes"])
                 losers = [
                     candidates[i][0].handle_id
                     for i in range(len(candidates))
@@ -530,16 +647,33 @@ class CinemaRunner:
                 world_state.last_scene_id = win.scene_id
                 world_state.completed_windows += 1
 
+                dirty_ids = set(harv["visuals"].keys()) | set(harv["audios"].keys())
                 for j in range(idx + 1, len(plan.windows)):
-                    nt_j = plan.windows[j + 1].transition_in if (j + 1) < len(plan.windows) else "CUT"
-                    cw_j = compile_window_prompt_and_refs(
-                        plan.windows[j], registry=plan.registry, spec=plan.spec, next_window_transition=nt_j
+                    wj = plan.windows[j]
+                    uses_dirty = (
+                        any(b.asset_id in dirty_ids for b in wj.refs.visuals)
+                        or any(b.asset_id in dirty_ids for b in wj.refs.videos)
+                        or any(b.asset_id in dirty_ids for b in wj.refs.audios)
                     )
-                    plan.windows[j].compiled_prompt = cw_j.prompt
+                    if uses_dirty or (j == idx + 1 and wj.transition_in == "CONTINUE"):
+                        nt_j = plan.windows[j + 1].transition_in if (j + 1) < len(plan.windows) else "CUT"
+                        cw_j = compile_window_prompt_and_refs(
+                            wj,
+                            registry=plan.registry,
+                            spec=plan.spec,
+                            next_window_transition=nt_j,
+                            chain_style_header=self._chain_style_header(plan, wj),
+                            observed_end_state=(world_state.last_visual_summary if (j == idx + 1 and wj.transition_in == "CONTINUE") else ""),
+                        )
+                        wj.compiled_prompt = cw_j.prompt
                 plan.save(plan_path)
 
                 rec = {
                     "window_id": win.window_id,
+                    "index": idx,
+                    "total": n_wins,
+                    "done_count": idx + 1,
+                    "progress": int(round(10 + ((idx + 1) / max(1, n_wins)) * 82)),
                     "shot_id": win.shot_id,
                     "scene_id": win.scene_id,
                     "transition": win.transition_in,
@@ -555,11 +689,12 @@ class CinemaRunner:
                     "harvested_visuals": list(harv["visuals"].keys()),
                     "harvested_audios": list(harv["audios"].keys()),
                     "preview_mp4": saved["preview_mp4"],
+                    "thumbnail_png": saved.get("thumbnail_png", ""),
                 }
                 telemetry.append(rec)
                 self._emit(on_event, {"type": "window_done", **rec})
 
-            self._emit(on_event, {"type": "status", "stage": "mastering"})
+            self._emit(on_event, {"type": "status", "stage": "mastering", "progress": 95, "total": n_wins, "done_count": n_wins})
             master_info = assemble_film(plan, project_dir, bgm_path=bgm_path)
             plan.save(plan_path)
 
@@ -602,6 +737,7 @@ class CinemaRunner:
         bgm_path: Path | None = None,
         release_handles_on_finish: bool = False,
         max_windows: int | None = None,
+        cancel_event: Any | None = None,
     ) -> dict[str, Any]:
         """Render all (or up to `max_windows`) windows of `plan` and assemble `final_master.mp4`."""
         if self.backend == "1gpu":
@@ -611,6 +747,7 @@ class CinemaRunner:
                 on_event=on_event,
                 bgm_path=bgm_path,
                 max_windows=max_windows,
+                cancel_event=cancel_event,
             )
         return self._render_project_serve(
             plan,
@@ -619,6 +756,7 @@ class CinemaRunner:
             bgm_path=bgm_path,
             release_handles_on_finish=release_handles_on_finish,
             max_windows=max_windows,
+            cancel_event=cancel_event,
         )
 
     def reroll_single_window(
@@ -660,7 +798,9 @@ class CinemaRunner:
                     raise RuntimeError(f"Window {win.window_id} failed compile firewall: {cw.errors}")
                 win.compiled_prompt = cw.prompt
                 ref_images = [r.path for r in cw.ref_specs if r.kind == "image"]
+                ref_videos = [(r.path, bool(r.include_video_audio)) for r in cw.ref_specs if r.kind == "video"]
                 ref_audios = [r.path for r in cw.ref_specs if r.kind == "audio"]
+                has_any_audio_ref = bool(ref_audios) or any(has_a for _, has_a in ref_videos)
                 out = engine.render_window(
                     prompt=cw.prompt,
                     width=plan.spec.width,
@@ -668,6 +808,7 @@ class CinemaRunner:
                     latent_frames=win.latent_frames,
                     seed=seed,
                     ref_images=ref_images,
+                    ref_videos=ref_videos,
                     ref_audios=ref_audios,
                     tier=self.tier,
                     two_pass=True,
@@ -675,7 +816,7 @@ class CinemaRunner:
                     decode_pixels=True,
                     is_last=is_last_in_chain,
                     next_is_continue=(not is_last_in_chain),
-                    uses_audio_ref=bool(ref_audios),
+                    uses_audio_ref=has_any_audio_ref,
                 )
                 g = guard.inspect_window(
                     win=win, rgb=out["rgb"], wav=out["wav"], registry=plan.registry, world_state=WorldState(), sr=out["sample_rate"]

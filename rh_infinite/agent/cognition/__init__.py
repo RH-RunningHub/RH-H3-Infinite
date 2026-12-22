@@ -1,15 +1,6 @@
-"""Host cognitive pipeline: continuous affect, livestream show director, realizer, and critique gate."""
+"""Cognition Layer Public Exports (`rh_infinite/agent/cognition/__init__.py`)."""
 
 from .affect import AffectModel
-from .critique import CritiqueGate
-from .director import ShowDirector
-from .presence_planner import PresenceArcPlanner
-from .realizer import HostRealizer
+from .brain import WindowBrain, classify_reply_depth
 
-__all__ = [
-    "AffectModel",
-    "CritiqueGate",
-    "HostRealizer",
-    "PresenceArcPlanner",
-    "ShowDirector",
-]
+__all__ = ["AffectModel", "WindowBrain", "classify_reply_depth"]

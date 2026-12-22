@@ -148,6 +148,9 @@ class H3ServerClient:
                         conn.close()
                     except Exception:
                         pass
+                    with self._all_conns_lock:
+                        if conn in self._all_conns:
+                            self._all_conns.remove(conn)
                     self._tls.conn = None
                 return status, raw
             except (http.client.HTTPException, ConnectionError, BrokenPipeError, OSError):
@@ -156,6 +159,9 @@ class H3ServerClient:
                         conn.close()
                     except Exception:
                         pass
+                    with self._all_conns_lock:
+                        if conn in self._all_conns:
+                            self._all_conns.remove(conn)
                 self._tls.conn = None
                 if attempt == 1:
                     raise
@@ -352,8 +358,8 @@ class H3ServerClient:
             engine=str(resp.get("engine", "h3")),
         )
 
-    def abort_window(self, abort_id: str) -> dict[str, Any]:
-        return self._request("POST", "/v1/window/abort", {"abort_id": abort_id}, timeout_s=5.0)
+    def abort_window(self, abort_id: str, *, timeout_s: float = 5.0) -> dict[str, Any]:
+        return self._request("POST", "/v1/window/abort", {"abort_id": abort_id}, timeout_s=timeout_s)
 
     def release_handles(self, handle_ids: list[str] | None = None, *, owner: str | None = None) -> dict[str, Any]:
         return self._request(

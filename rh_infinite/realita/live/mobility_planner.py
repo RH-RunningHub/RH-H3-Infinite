@@ -35,7 +35,7 @@ from dataclasses import dataclass, field
 from enum import IntEnum
 from typing import Any
 
-from rh_infinite.agent.compiler.choreographer import genderize_en
+from rh_infinite.agent.compilers import genderize_en
 from rh_infinite.agent.schema.host import HostPackage
 
 CJK_RE = re.compile(r"[\u4e00-\u9fff]")

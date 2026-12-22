@@ -236,22 +236,18 @@ def test_window_generate_request_release_handle_ids_and_nonblocking_agent() -> N
     )
     assert req.release_handle_ids == ["h_prev_1"]
 
-    from rh_infinite.agent.grounding.loader import load_host_package
-    from rh_infinite.agent.runtime.orchestrator import LiveHostRuntime
+    from rh_infinite.agent import LiveAgentRuntime, load_host_package
 
     host = load_host_package("xiaoman_beach_9x16")
-    rt = LiveHostRuntime(host, mode="passive", start_workers=True)
+
+    def _slow_llm(messages, **kwargs):
+        time.sleep(1.5)
+        return "SAY: 哈哈稍微等了我一下\nACT: smiles warmly\nSTATE: framing=medium_close_up|head_yaw=0|body_pose=neutral\nCONT: no"
+
+    rt = LiveAgentRuntime(host, mode="passive", llm_messages_fn=_slow_llm, start_workers=True)
     try:
-        # Simulate an in-flight slow audience LLM call (1.5s) while live driver requests next_plan(max_wait_s=0.05)
-        orig_realize = rt.realizer.realize
-
-        def _slow_realize(*args, **kwargs):
-            time.sleep(1.5)
-            return orig_realize(*args, **kwargs)
-
-        rt.realizer.realize = _slow_realize  # type: ignore[method-assign]
         rt.push_raw_event({"type": "chat", "text": "慢速LLM测试", "nickname": "测试观众", "user_id": "u_slow"})
-        time.sleep(0.05)  # let fast_reply_loop pick up the event
+        time.sleep(0.05)  # let reply worker pick up the event
 
         t0 = time.perf_counter()
         plan = rt.next_plan(max_wait_s=0.05)
@@ -294,68 +290,71 @@ def test_omni_ref_fast_layout_signature_and_qwen_lcp_helper() -> None:
         latent_frames=37,
         uses_audio_ref=False,
     )
-    assert sig_sp == (768, 1344, 37, 1536, 1008, 320, ((1, 24, 1, 84, 48),), ((320, 32),))
-    assert sig_si == (768, 1344, 37, 1536, 1008, 0, ((1, 24, 1, 84, 48),), ())
+    assert sig_sp[:8] == (768, 1344, 37, 1536, 1008, 320, ((1, 24, 1, 84, 48),), ((320, 32),))
+    assert sig_si[:8] == (768, 1344, 37, 1536, 1008, 0, ((1, 24, 1, 84, 48),), ())
+
+    # Collision-freedom guard (P0-4): differing `text_token_tags` or reordered refs MUST produce distinct signatures!
+    tags_shifted = tags.clone()
+    tags_shifted[:64] = 0
+    sig_shifted = OmniRefSlotSetup.compute_layout_signature(
+        text_token_tags=tags_shifted,
+        condition_latents=vis,
+        audio_condition_latents=aud,
+        width=768,
+        height=1344,
+        latent_frames=37,
+        uses_audio_ref=True,
+    )
+    assert sig_shifted != sig_sp
+
+    refs_ab = [{"kind": "image", "has_audio": False}, {"kind": "audio", "has_audio": True}]
+    refs_ba = [{"kind": "audio", "has_audio": True}, {"kind": "image", "has_audio": False}]
+    sig_ab = OmniRefSlotSetup.compute_layout_signature(
+        text_token_tags=tags,
+        condition_latents=vis,
+        audio_condition_latents=aud,
+        width=768,
+        height=1344,
+        latent_frames=37,
+        uses_audio_ref=True,
+        references=refs_ab,
+    )
+    sig_ba = OmniRefSlotSetup.compute_layout_signature(
+        text_token_tags=tags,
+        condition_latents=vis,
+        audio_condition_latents=aud,
+        width=768,
+        height=1344,
+        latent_frames=37,
+        uses_audio_ref=True,
+        references=refs_ba,
+    )
+    assert sig_ab != sig_ba
 
 
 def test_embodied_presence_arc_continuity_and_preemption() -> None:
-    import json
-
-    from rh_infinite.agent.grounding.loader import load_host_package
-    from rh_infinite.agent.runtime.orchestrator import LiveHostRuntime
+    from rh_infinite.agent import LiveAgentRuntime, load_host_package
 
     host = load_host_package("xiaoman_beach_9x16")
 
-    def _fake_llm(sys_p: str, user_p: str, **kwargs):
-        if "SILENT ON-CAMERA PRESENCE" in sys_p:
-            return json.dumps(
-                {
-                    "arc_theme": "sunlit ocean daydream",
-                    "beats": [
-                        {
-                            "thought": "看看远处海浪发会儿呆",
-                            "action_en": "blinks cleanly and turns her head smoothly right toward the sunlit horizon while her smile eases into candid curiosity",
-                            "summary_en": "turning smoothly right to watch the sunlit horizon",
-                            "end_posture_en": "angled right watching the bright sea with relaxed shoulders",
-                            "mood": "calm_warm",
-                            "expr_state": "calm_presence",
-                        },
-                        {
-                            "thought": "顺手把散开的碎发别到耳后",
-                            "action_en": "stays angled right squinting lightly in daylight, tucks a loose strand of pink hair behind her ear, and drops her hand casually",
-                            "summary_en": "staying angled right while tucking hair behind her ear",
-                            "end_posture_en": "angled right with relaxed neutral lips and loose shoulders",
-                            "mood": "reflective",
-                            "expr_state": "calm_presence",
-                        },
-                        {
-                            "thought": "回过神对着镜头浅浅一笑",
-                            "action_en": "turns her head smoothly back forward, blinks once, and lets a candid amused closed-lip half-smile warm her cheeks",
-                            "summary_en": "turning back forward with a candid half-smile",
-                            "end_posture_en": "facing forward slightly angled left with an easy smile",
-                            "mood": "amused",
-                            "expr_state": "afterglow",
-                        },
-                    ],
-                },
-                ensure_ascii=False,
+    def _fake_llm(messages, **kwargs):
+        user_p = messages[-1]["content"] if messages else ""
+        if "[活人静默3拍]" in user_p or "[IDLE_ARC]" in user_p or "IDLE1:" in user_p:
+            return (
+                "IDLE1: blinks cleanly and turns her head gently right toward the sunlit horizon while her smile eases into candid curiosity\n"
+                "IDLE2: stays angled right squinting lightly in daylight, tucks a loose strand of hair behind her ear, and drops her hand casually\n"
+                "IDLE3: turns her head gently back forward, blinks once, and lets a candid closed-lip half-smile warm her cheeks"
             )
-        return json.dumps(
-            {
-                "topic": "海边打招呼",
-                "mood": "playful",
-                "expr_state": "bright_smile",
-                "action_en": "waves cheerfully with a big grin",
-                "speech": "阿杰来啦！刚才正看海发呆呢！",
-                "rhythm": "expectant",
-                "thought": "开心回应阿杰",
-            },
-            ensure_ascii=False,
+        return (
+            "SAY: 阿杰来啦！刚才正看海发呆呢！\n"
+            "ACT: turns back forward cheerfully and waves with a bright smile\n"
+            "STATE: framing=medium_close_up|head_yaw=0|body_pose=neutral\n"
+            "CONT: no"
         )
 
-    rt = LiveHostRuntime(host, mode="passive", llm_call_fn=_fake_llm, start_workers=True)
+    rt = LiveAgentRuntime(host, mode="passive", llm_messages_fn=_fake_llm, start_workers=True)
     try:
-        # Wait briefly for async PresenceArcLane to pre-plan its first 3-beat arc
+        # Wait briefly for async living presence worker to pre-plan its first 3-beat arc
         deadline = time.monotonic() + 2.0
         while not rt._presence_queue and time.monotonic() < deadline:
             time.sleep(0.02)
@@ -364,15 +363,12 @@ def test_embodied_presence_arc_continuity_and_preemption() -> None:
         p0 = rt.next_plan(max_wait_s=0.05)
         p1 = rt.next_plan(max_wait_s=0.05)
         assert p0.audio_mode == "silent_or_foley" and p1.audio_mode == "silent_or_foley"
-        assert p0.thought == "看看远处海浪发会儿呆"
-        assert p1.thought == "顺手把散开的碎发别到耳后"
-        # Beat 1 MUST continue directly from Beat 0's end posture without snapping upright!
-        assert "angled right watching the bright sea" in p1.prompt
-        assert "settles back with closed lips and a relaxed smile" not in p0.prompt
-        assert "settles back with closed lips and a relaxed smile" not in p1.prompt
+        assert "sunlit horizon" in p0.prompt
+        assert "tucks a loose strand" in p1.prompt
+        assert "smoothly" not in p0.prompt.lower()
+        assert "smoothly" not in p1.prompt.lower()
 
-        # Now send a live viewer danmaku -> queued silent Beat 2 must be instantly preempted
-        # AND speech prompt must bridge smoothly from the angled-right posture!
+        # Now send a live viewer danmaku -> queued silent Beat 2 must be instantly preempted!
         rt.push_raw_event({"type": "chat", "text": "在看啥呢", "nickname": "阿杰", "user_id": "u_ajie"})
         deadline = time.monotonic() + 2.0
         while not rt.has_ready_audience_speech() and time.monotonic() < deadline:
@@ -383,6 +379,180 @@ def test_embodied_presence_arc_continuity_and_preemption() -> None:
         p2 = rt.next_plan(max_wait_s=0.05)
         assert p2.audio_mode == "on_screen_speech"
         assert "阿杰" in p2.spoken_line
-        assert "Turning smoothly back forward from angled right" in p2.prompt
     finally:
         rt.close()
+
+
+def test_stunt_aware_stabilizer_preserves_color_and_compiler_routes_profiles() -> None:
+    import torch
+
+    from rh_infinite.agent import load_host_package
+    from rh_infinite.agent.compilers.h3 import H3PromptCompiler
+    from rh_infinite.agent.schema.governance import GovernancePolicy
+    from rh_infinite.agent.schema.window import PhysicalSceneState, TurnPosition, WindowBeat
+    from rh_infinite.common.physics import (
+        apply_spectral_cov_stabilizer,
+        compute_ref_stats,
+        stabilizer_kwargs_for_profile,
+    )
+    from rh_infinite.serve.handle_store import HandleStore
+    from rh_infinite.serve.protocol import StabilizeConfig
+
+    # 1. Protocol & HandleStore defaults and stunt fields
+    assert StabilizeConfig().profile == "baseline"
+    assert StabilizeConfig(profile="stunt").profile == "stunt"
+    assert StabilizeConfig(profile="stunt_exit").profile == "stunt_exit"
+    store = HandleStore()
+    h = store.put(owner="live", parent_handle_id=None, width=640, height=1152, latent_frames=27, was_stunt=True)
+    assert h.was_stunt is True
+
+    # 2. Physics verification: synthetic dark baseline W0 vs vivid shifted stunt latent
+    g = torch.Generator().manual_seed(7)
+    z0 = torch.randn((1, 24, 7, 24, 16), generator=g) * 0.5
+    ref = compute_ref_stats(z0)
+    # Simulate vivid red hair / floral stunt: +0.60 global DC color shift & 1.25x contrast
+    z_stunt = z0 * 1.25 + 0.60
+
+    z_base_out = apply_spectral_cov_stabilizer(
+        z_stunt, ref, **stabilizer_kwargs_for_profile("baseline", for_history=False, spectral_blend=0.60)
+    )
+    z_stunt_out = apply_spectral_cov_stabilizer(
+        z_stunt, ref, **stabilizer_kwargs_for_profile("stunt", for_history=False, spectral_blend=0.60)
+    )
+    z_exit_hist = apply_spectral_cov_stabilizer(
+        z_stunt, ref, **stabilizer_kwargs_for_profile("stunt_exit", for_history=True)
+    )
+
+    mean_in = float(z_stunt.mean().item())
+    mean_base = float(z_base_out.mean().item())
+    mean_stunt = float(z_stunt_out.mean().item())
+    mean_exit_hist = float(z_exit_hist.mean().item())
+    # Baseline crushes ~83% of the global color shift (causing graying); stunt preserves 100%!
+    assert abs(mean_base - float(z0.mean().item())) < 0.15
+    assert abs(mean_stunt - mean_in) < 1e-4
+    assert abs(mean_exit_hist - mean_in) < 1e-4
+    # Baseline compresses contrast std back near 1.02x; stunt preserves contrast cleanly!
+    assert float(z_stunt_out.std().item()) > float(z_base_out.std().item()) * 1.12
+
+    # 3. H3PromptCompiler routes `baseline`, `stunt`, and `stunt_exit` semantically
+    host = load_host_package("linxi_glasses_zh_3dcg")
+    comp = H3PromptCompiler(host)
+    gov = GovernancePolicy(preset_id="test")
+    ss_def = PhysicalSceneState(framing=host.visual.framing)
+    ss_dress = PhysicalSceneState(framing=host.visual.framing, outfit="draped crimson evening dress", outfit_ttl=4)
+
+    c_base = comp.compile(
+        WindowBeat(say="聊会儿天吧。", action_en="smiles softly", turn_position=TurnPosition.SOLO),
+        scene_state=ss_def,
+        voice_tone_en="warm",
+        governance=gov,
+        window_id=1,
+    )
+    assert c_base.engine_extra["stabilize_profile"] == "baseline"
+
+    c_stunt = comp.compile(
+        WindowBeat(
+            say="红裙子换好了。",
+            action_en="shows crimson dress",
+            is_stunt_mode=True,
+            start_scene_state=ss_def,
+            end_scene_state=ss_dress,
+        ),
+        scene_state=ss_def,
+        voice_tone_en="warm",
+        governance=gov,
+        window_id=2,
+    )
+    assert c_stunt.engine_extra["stabilize_profile"] == "stunt"
+
+    # Quiet idle window WHILE still wearing crimson dress must STAY in `stunt` profile!
+    c_idle_dress = comp.compile(
+        WindowBeat(
+            say="",
+            action_en="holds poise quietly",
+            start_scene_state=ss_dress,
+            end_scene_state=ss_dress,
+        ),
+        scene_state=ss_dress,
+        voice_tone_en="warm",
+        governance=gov,
+        window_id=3,
+    )
+    assert c_idle_dress.engine_extra["stabilize_profile"] == "stunt"
+
+    # Reverting outfit back to `<Picture 1>` emits `stunt_exit`!
+    c_revert = comp.compile(
+        WindowBeat(
+            say="换回来了。",
+            action_en="returns to baseline outfit",
+            start_scene_state=ss_dress,
+            end_scene_state=ss_def,
+        ),
+        scene_state=ss_dress,
+        voice_tone_en="warm",
+        governance=gov,
+        window_id=4,
+    )
+    assert c_revert.engine_extra["stabilize_profile"] == "stunt_exit"
+
+
+def test_9plus3_video_audio_slot_alignment_music_and_ref_budgets(tmp_path: Path) -> None:
+    from rh_infinite.h3_infinite.cinema.compiler import compile_window_prompt_and_refs
+    from rh_infinite.h3_infinite.cinema.schema import (
+        AssetRecord,
+        AssetRegistry,
+        AudioRefBinding,
+        DialogueTurn,
+        ProjectSpec,
+        VideoRefBinding,
+        VisualRefBinding,
+        WindowPlan,
+        WindowRefManifest,
+    )
+    from rh_infinite.serve.omni_ref_prefix import plan_ref_resolutions
+    from rh_infinite.serve.protocol import RefSpec
+
+    img_p = tmp_path / "hero.png"
+    vid_p = tmp_path / "motion.mp4"
+    aud_p = tmp_path / "voice.wav"
+    img_p.write_bytes(b"fake-img-1")
+    vid_p.write_bytes(b"fake-vid-1")
+    aud_p.write_bytes(b"fake-aud-1")
+
+    reg = AssetRegistry()
+    reg.add(AssetRecord(asset_id="hero", name="Lin", kind="image", category="character", desc_en="a young woman", path=str(img_p), status="user_locked"))
+    reg.add(AssetRecord(asset_id="vid1", name="DanceClip", kind="video", category="motion", desc_en="dynamic dolly orbit", path=str(vid_p), status="user_locked"))
+    reg.add(AssetRecord(asset_id="aud1", name="LinVoice", kind="audio", category="voice", desc_en="warm crisp voice", voice_desc_en="warm crisp voice", path=str(aud_p), status="user_locked"))
+
+    spec = ProjectSpec(project_id="t9p3", prompt="Lin dances and speaks with music", width=1344, height=768)
+    win = WindowPlan(
+        window_id=0,
+        scene_id="s1",
+        shot_id="sh1",
+        transition_in="CUT",
+        latent_frames=37,
+        audio_mode="on_screen_speech",
+        visual_beat="Lin walks forward across the neon rain street following <Video 1>.",
+        dialogue_turns=[DialogueTurn(speaker_id="S1", speaker_asset_id="hero", lang="en", line="Let us go.")],
+        music="Upbeat warm acoustic pop guitar groove.",
+        refs=WindowRefManifest(
+            visuals=[VisualRefBinding(asset_id="hero", role="subject", subject_name="Lin", retention="fully_preserved")],
+            videos=[VideoRefBinding(asset_id="vid1", role="motion", include_audio=True)],
+            audios=[AudioRefBinding(asset_id="aud1", speaker_id="S1", subject_asset_id="hero")],
+        ),
+    )
+    cw = compile_window_prompt_and_refs(win, registry=reg, spec=spec)
+    assert cw.is_valid, f"Firewall errors: {cw.errors}"
+    # Video embedded soundtrack MUST occupy <Audio 1>, shifting standalone voice audio cleanly to <Audio 2>!
+    assert "<Video 1> (with soundtrack <Audio 1>)" in cw.prompt
+    assert "<Audio 2> is the voice-timbre reference" in cw.prompt
+    assert "referenced from <Audio 2>" in cw.prompt
+    assert "non_diegetic_music:\nUpbeat warm acoustic pop guitar groove." in cw.prompt
+
+    # Verify upgraded 9+3 ref resolution budgets
+    refs_heavy = [RefSpec(kind="image", path=str(img_p), priority="hero") for _ in range(4)] + [
+        RefSpec(kind="video", path=str(vid_p), priority="hero", include_video_audio=True)
+    ]
+    plan = plan_ref_resolutions(refs_heavy, canvas_w=1344, canvas_h=768)
+    assert plan[0] == (640, 896)
+    assert plan[-1] == (448, 768)

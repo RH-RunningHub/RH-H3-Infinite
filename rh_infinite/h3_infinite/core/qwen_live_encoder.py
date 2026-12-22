@@ -71,7 +71,7 @@ def _to_pinned_cpu(t: torch.Tensor) -> torch.Tensor:
     src = t.detach()
     if src.is_cuda:
         buf = torch.empty(src.shape, dtype=src.dtype, pin_memory=True)
-        buf.copy_(src, non_blocking=True)
+        buf.copy_(src, non_blocking=False)
         return buf
     return src.contiguous()
 
@@ -107,6 +107,7 @@ class LiveQwenTPEncoder:
         self.rope_delta: int = 0
         self.target_t: int = 1536
         self.offset: int = 0
+        self.pad_to_target: bool = True
         self.condition_latents: list[torch.Tensor] = []
         self.audio_condition_latents: list[torch.Tensor] = []
 
@@ -114,7 +115,7 @@ class LiveQwenTPEncoder:
         self._fill_ids: list[int] = [self.tok.encode(" " + w, add_special_tokens=False)[-1] for w in FILL]
         # True LRU pinned-RAM embedding cache keyed by `(prefix_key, prompt_str)` (invariant to `uses_audio_ref`)
         self._embed_cache: OrderedDict[tuple[str, str], tuple[torch.Tensor, torch.Tensor, int, int]] = OrderedDict()
-        self._embed_cache_max: int = 512
+        self._embed_cache_max: int = 96
         # Multi-prefix GPU KV cache (keeps up to 4 hot prefixes on GPU -> 0ms switch, zero cache wipe!)
         self._active_prefix_key: str = "enc"
         self._prefix_gpu_lru: OrderedDict[str, bool] = OrderedDict()
@@ -187,6 +188,7 @@ class LiveQwenTPEncoder:
         self.rope_delta = int(rd.reshape(-1)[0]) if isinstance(rd, torch.Tensor) else int(rd)
         self.target_t = int(pre["target_t"])
         self.offset = int(pre.get("offset", 0))
+        self.pad_to_target = bool(pre.get("pad_to_target", True))
         self.condition_latents = list(pre.get("condition_latents") or [])
         self.audio_condition_latents = list(pre.get("audio_condition_latents") or [])
         self._active_prefix_key = slot
@@ -322,21 +324,71 @@ class LiveQwenTPEncoder:
             eng._replay(gs)
             eng.sync()
 
+    @staticmethod
+    def _truncate_preserving_dialogue(tok: Any, prompt: str, max_tokens: int) -> list[int]:
+        """Truncate an oversized prompt to `<= max_tokens` while 100% preserving `<d>...</d>` and `overall_soundscape:`!
+
+        Prevents MiniMax-H3 from ever receiving a spoken window whose `<d>[Lang] ... </d>` tag was silently
+        chopped off (which caused `rms=0.0000` silent speech or garbled half-clipped Mandarin!).
+        """
+        import re as _re
+
+        ids = tok(prompt, add_special_tokens=False)["input_ids"]
+        if len(ids) <= max_tokens:
+            return ids
+
+        marker = "\n\noverall_soundscape:"
+        if marker in prompt:
+            head, tail = prompt.split(marker, 1)
+            tail_ids = tok(marker + tail, add_special_tokens=False)["input_ids"]
+        else:
+            head = prompt
+            tail_ids = []
+
+        # Reserve tail FIRST (cap so head always gets reasonable room)
+        if len(tail_ids) >= max_tokens - 32:
+            tail_ids = tail_ids[: max(0, max_tokens // 5)]
+        head_budget = max(16, max_tokens - len(tail_ids))
+
+        head_ids = tok(head, add_special_tokens=False)["input_ids"]
+        if len(head_ids) <= head_budget:
+            return (head_ids + tail_ids)[:max_tokens]
+
+        # Locate the last `<d>...</d>` dialogue tag inside `head` and ALWAYS keep it intact!
+        m_list = list(_re.finditer(r"<d>.*?</d>", head, _re.S))
+        if m_list:
+            m = m_list[-1]
+            # Pull in a tight preceding `<Audio 1>` / `says:` lead-in if within 48 chars so voice binding stays intact
+            d_start = m.start()
+            lead_slice = head[max(0, d_start - 48) : d_start]
+            m_aud = _re.search(r"(<Audio\s*\d+>[^\n]*|says\s*:[^\n]*)$", lead_slice, _re.I)
+            if m_aud:
+                d_start = max(0, d_start - 48) + m_aud.start()
+            pre_txt = head[:d_start].rstrip()
+            dlg_txt = " " + head[d_start : m.end()].strip()
+            dlg_ids = tok(dlg_txt, add_special_tokens=False)["input_ids"]
+            if len(dlg_ids) < head_budget - 16:
+                pre_budget = head_budget - len(dlg_ids)
+                pre_ids = tok(pre_txt, add_special_tokens=False)["input_ids"][:pre_budget]
+                return (pre_ids + dlg_ids + tail_ids)[:max_tokens]
+
+        return (head_ids[:head_budget] + tail_ids)[:max_tokens]
+
     def fit_prompt_ids(self, prompt: str) -> tuple[list[int], str]:
-        want = self.target_t - self.offset
         p = prompt.strip()
         ids = self.tok(p, add_special_tokens=False)["input_ids"]
+        if not ids:
+            ids = self.tok("A cinematic scene.", add_special_tokens=False)["input_ids"]
+        if not self.pad_to_target:
+            # Offline 9+3 / Cinema: verbatim prompt tokens, ZERO FILL-word contamination!
+            max_room = max(32, int(self.engine.max_len) - 256 - self.offset)
+            if len(ids) > max_room:
+                ids = self._truncate_preserving_dialogue(self.tok, p, max_room)
+            return ids, p
+
+        want = self.target_t - self.offset
         if len(ids) > want:
-            marker = "\n\noverall_soundscape:"
-            if marker in p:
-                head, tail = p.split(marker, 1)
-                tail_full = marker + tail
-                tail_ids = self.tok(tail_full, add_special_tokens=False)["input_ids"]
-                budget = max(16, want - len(tail_ids))
-                head_ids = self.tok(head, add_special_tokens=False)["input_ids"][:budget]
-                ids = (head_ids + tail_ids)[:want]
-            else:
-                ids = ids[:want]
+            ids = self._truncate_preserving_dialogue(self.tok, p, want)
         if len(ids) < want:
             need = want - len(ids)
             fids = self._fill_ids
@@ -375,10 +427,13 @@ class LiveQwenTPEncoder:
 
         text_ids, text = self.fit_prompt_ids(prompt)
         if self.offset == 0:
-            new_ids = text_ids[: self.target_t]
-            if len(new_ids) < self.target_t:
-                pad_id = self._fill_ids[0]
-                new_ids = new_ids + [pad_id] * (self.target_t - len(new_ids))
+            if self.pad_to_target:
+                new_ids = text_ids[: self.target_t]
+                if len(new_ids) < self.target_t:
+                    pad_id = self._fill_ids[0]
+                    new_ids = new_ids + [pad_id] * (self.target_t - len(new_ids))
+            else:
+                new_ids = list(text_ids)
             lcp = 0
             hid = self.engine.prefill(new_ids, 0, 0, 50)
             emb = hid[None].contiguous()
@@ -386,7 +441,7 @@ class LiveQwenTPEncoder:
         else:
             assert self.ref_h50 is not None and self.ref_tags is not None, "Call apply_prefix() before encode()!"
             new_ids = self.ref_ids[: self.offset] + text_ids
-            if len(new_ids) != self.target_t:
+            if self.pad_to_target and len(new_ids) != self.target_t:
                 if len(new_ids) > self.target_t:
                     new_ids = new_ids[: self.target_t]
                 else:
@@ -479,11 +534,12 @@ class LiveQwen4GPUEncoder:
         self.rope_delta: int = 0
         self.target_t: int = 1536
         self.offset: int = 0
+        self.pad_to_target: bool = True
         self.condition_latents: list[torch.Tensor] = []
         self.audio_condition_latents: list[torch.Tensor] = []
         self._prefixes: dict[str, dict[str, Any]] = {}
         self._embed_cache: OrderedDict[tuple[str, str], tuple[torch.Tensor, torch.Tensor, int, int]] = OrderedDict()
-        self._embed_cache_max: int = 512
+        self._embed_cache_max: int = 96
         self._active_prefix_key: str = "enc"
         self._prefix_gpu_lru: OrderedDict[str, bool] = OrderedDict()
         self._prefix_gpu_max: int = 4
@@ -667,6 +723,7 @@ class LiveQwen4GPUEncoder:
         self.rope_delta = int(rd.reshape(-1)[0]) if isinstance(rd, torch.Tensor) else int(rd)
         self.target_t = int(pre["target_t"])
         self.offset = int(pre.get("offset", 0))
+        self.pad_to_target = bool(pre.get("pad_to_target", True))
         self.condition_latents = list(pre.get("condition_latents") or [])
         self.audio_condition_latents = list(pre.get("audio_condition_latents") or [])
         self._active_prefix_key = slot
@@ -802,9 +859,25 @@ class LiveQwen4GPUEncoder:
         return self.build_prefix_mm_multi(token_ids, [mm], prefix_key=prefix_key)
 
     def fit_prompt_ids(self, prompt: str) -> tuple[list[int], str]:
-        want = self.target_t - self.offset
         p = prompt.strip()
         ids = self.tok(p, add_special_tokens=False)["input_ids"]
+        if not ids:
+            ids = self.tok("A cinematic scene.", add_special_tokens=False)["input_ids"]
+        if not self.pad_to_target:
+            max_room = max(32, int(self.max_len) - 32 - self.offset)
+            if len(ids) > max_room:
+                marker = "\n\noverall_soundscape:"
+                if marker in p:
+                    head, tail = p.split(marker, 1)
+                    tail_ids = self.tok(marker + tail, add_special_tokens=False)["input_ids"]
+                    budget = max(16, max_room - len(tail_ids))
+                    head_ids = self.tok(head, add_special_tokens=False)["input_ids"][:budget]
+                    ids = (head_ids + tail_ids)[:max_room]
+                else:
+                    ids = ids[:max_room]
+            return ids, p
+
+        want = self.target_t - self.offset
         if len(ids) > want:
             marker = "\n\noverall_soundscape:"
             if marker in p:
@@ -849,9 +922,12 @@ class LiveQwen4GPUEncoder:
 
         text_ids, text = self.fit_prompt_ids(prompt)
         if self.offset == 0:
-            new_ids = text_ids[: self.target_t]
-            if len(new_ids) < self.target_t:
-                new_ids = new_ids + [self._fill_ids[0]] * (self.target_t - len(new_ids))
+            if self.pad_to_target:
+                new_ids = text_ids[: self.target_t]
+                if len(new_ids) < self.target_t:
+                    new_ids = new_ids + [self._fill_ids[0]] * (self.target_t - len(new_ids))
+            else:
+                new_ids = list(text_ids)
             lcp = 0
             pos = torch.arange(0, len(new_ids), dtype=torch.long)
             ids_t = torch.tensor(new_ids, dtype=torch.long, device=self._layer_dev[0])
@@ -862,10 +938,11 @@ class LiveQwen4GPUEncoder:
         else:
             assert self.ref_h50 is not None and self.ref_tags is not None, "Call apply_prefix() before encode()!"
             new_ids = self.ref_ids[: self.offset] + text_ids
-            if len(new_ids) > self.target_t:
-                new_ids = new_ids[: self.target_t]
-            elif len(new_ids) < self.target_t:
-                new_ids = new_ids + [self._fill_ids[0]] * (self.target_t - len(new_ids))
+            if self.pad_to_target:
+                if len(new_ids) > self.target_t:
+                    new_ids = new_ids[: self.target_t]
+                elif len(new_ids) < self.target_t:
+                    new_ids = new_ids + [self._fill_ids[0]] * (self.target_t - len(new_ids))
             max_lcp = len(new_ids) - 1
             best_slot = self._active_prefix_key
             best_h50 = self.ref_h50

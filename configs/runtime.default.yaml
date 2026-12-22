@@ -19,23 +19,27 @@ engine:
   backend: "h3"               # "h3" (RH-H3 Infinite) | "realita" (SenseNova-Realita SM120)
   gpus: 8
   host: "chloe_neon_en_female"
-  profile: "768p_9x16_rt"
-  width: 768
-  height: 1344
+  profile: "1080p_9x16_vfx"
+  width: 640
+  height: 1152
+  output_width: 1080
+  output_height: 1920
+  sr_model: "nvvfx_vsr"
+  sr_quality: "HIGHBITRATE_ULTRA"
   ref_image: ""               # Optional override (defaults to host.visual.ref_image_path)
   ref_audio: ""               # Optional override (defaults to host.vocal.ref_audio_path)
   prefix_pt: ""               # Optional explicit .pt; empty = auto OnlinePrefixEngine cache/build
-  target_text_tokens: 1536
-  latent_frames: 37           # 37 latents = 4.25s emitted window (H3 steady geometry)
-  idle_latent_frames: 37
+  target_text_tokens: 1408
+  latent_frames: 27           # Speech T=27 (2.83s emitted window)
+  idle_latent_frames: 22      # Idle T=22 (2.125s emitted window)
   num_windows: 0              # 0 = infinite live broadcast
   pace_realtime: true
-  lead_s: 1.40
+  lead_s: 0.68
   idle_abort: true
   seed: 88000
 
 sparse_attn:
-  mode: "auto"                # auto (>=900k px -> on) | on | off
+  mode: "on"                  # Sparse Turbo (keeps [0, 49] dense) for 1080p VFX T=27/22 RTF~0.925
   dense_layers: [0, 49]       # Keep first & last DiT layers dense for reference sharpness
   win_frames: 4
   halo_frames: 4
@@ -53,23 +57,26 @@ audio:
 agent:
   enabled: true
   mode: "passive"             # passive (living presence + organic reaction) | proactive
+  governance_preset: "${H3_GOVERNANCE_PRESET:-douyin_live}"
   llm_base_url: "${H3_LLM_BASE_URL:-https://api.openai.com/v1}"
   llm_model: "${H3_LLM_MODEL:-gpt-4o-mini}"
   llm_api_key: "${H3_LLM_API_KEY:-}"
-  llm_timeout_s: 10.0
+  llm_thinking: "${H3_LLM_THINKING:-off}"   # off | on | auto
+  llm_timeout_s: 8.5
   max_retries: 2
+  hyperparams: {}             # Optional overrides for AgentHyperparams (llm/rhythm/memory/scoring/runtime)
 
 encoder:
   video_codec: "h264_nvenc"
   gpu_index: 2                # Dedicated NVENC GPU (off GPU 0 to eliminate TP0/Qwen/IPC contention)
   preset: "p4"
   tune: "ll"                  # Low-latency NVENC (eliminates 8-frame lookahead stall)
-  cq: 18
-  maxrate_kbps: 6500          # Smooth 5-6.5 Mbps broadcast VBV cap (prevents MSE buffer spikes)
-  bufsize_kbps: 9000
-  gop_frames: 24              # Crisp 1.0s IDR cadence @ 24fps (4 smooth fragments per 4.25s window)
+  cq: 19
+  maxrate_kbps: 7500          # 1080p VFX broadcast VBV cap
+  bufsize_kbps: 12000
+  gop_frames: 48              # Standard 2.0s broadcast GOP @ 24fps (eliminates 1s IDR breathing pops)
   rc_lookahead: 0
-  temporal_aq: false
+  temporal_aq: true
   aq_strength: 4
   audio_bitrate: "192k"
   deband: false

@@ -67,14 +67,15 @@ def evaluate_l0_physics(
     rgb: np.ndarray,
     wav: np.ndarray,
     sr: int = 32000,
+    audio_cut_frames: int = 0,
+    fps: int = 24,
 ) -> GuardResult:
     """Fast (<30ms) deterministic L0 physics gate."""
-    del sr
     reasons: list[str] = []
     if rgb is None or len(rgb) < 4:
         return GuardResult(passed=False, score=0.0, reasons=["empty_video"])
 
-    mean_luma = float(rgb.mean())
+    mean_luma = float(rgb[:, ::4, ::4, :].mean())
     diffs = np.abs(rgb[1::4].astype(np.float32) - rgb[:-1:4].astype(np.float32)).mean(axis=(1, 2, 3))
     motion_l1 = float(diffs.mean()) if len(diffs) else 0.0
     best_i, sharp = select_best_keyframe_index(rgb)
@@ -82,6 +83,12 @@ def evaluate_l0_physics(
     w = wav.astype(np.float32)
     if w.ndim == 3:
         w = w[0]
+    if audio_cut_frames > 0:
+        cut_n = int(round(audio_cut_frames * sr / float(fps)))
+        if w.ndim == 2 and w.shape[1] > cut_n:
+            w = w[:, cut_n:]
+        elif w.ndim == 1 and w.shape[0] > cut_n:
+            w = w[cut_n:]
     mono = 0.5 * (w[0] + w[1]) if (w.ndim == 2 and w.shape[0] == 2) else w.reshape(-1)
     rms = float(np.sqrt(np.mean(mono**2) + 1e-12))
     rms_db = 20.0 * float(np.log10(rms))
@@ -143,8 +150,10 @@ class CinemaQualityGuard:
         registry: AssetRegistry,
         world_state: WorldState,
         sr: int = 32000,
+        audio_cut_frames: int = 0,
+        mutate_world_state: bool = True,
     ) -> GuardResult:
-        l0 = evaluate_l0_physics(win=win, rgb=rgb, wav=wav, sr=sr)
+        l0 = evaluate_l0_physics(win=win, rgb=rgb, wav=wav, sr=sr, audio_cut_frames=audio_cut_frames)
         if not l0.passed or not self.enable_vlm or self.llm is None:
             return l0
 
@@ -159,8 +168,13 @@ class CinemaQualityGuard:
             with tempfile.TemporaryDirectory(prefix="h3_vlm_") as td:
                 kf_p = Path(td) / "keyframe.jpg"
                 end_p = Path(td) / "endframe.jpg"
-                Image.fromarray(rgb[best_i]).resize((672, 384), Image.Resampling.LANCZOS).save(kf_p, quality=85)
-                Image.fromarray(rgb[-1]).resize((672, 384), Image.Resampling.LANCZOS).save(end_p, quality=85)
+                # Aspect-preserving downscale (never squash 9:16 portrait frames into 672x384!)
+                kf_im = Image.fromarray(rgb[best_i])
+                kf_im.thumbnail((672, 672), Image.Resampling.LANCZOS)
+                kf_im.save(kf_p, quality=85)
+                end_im = Image.fromarray(rgb[-1])
+                end_im.thumbnail((672, 672), Image.Resampling.LANCZOS)
+                end_im.save(end_p, quality=85)
 
                 img_list: list[str | Path] = []
                 desc_imgs: list[str] = []
@@ -186,7 +200,7 @@ class CinemaQualityGuard:
                 if not vlm_pass:
                     l0.passed = False
                     l0.reasons.append(f"vlm_reject:{obs.get('defect_reason', 'low_quality')}")
-                else:
+                elif mutate_world_state:
                     if obs.get("observed_end_state"):
                         world_state.last_visual_summary = str(obs["observed_end_state"])
                     if obs.get("lighting_notes"):

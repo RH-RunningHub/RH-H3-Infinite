@@ -1,0 +1,34 @@
+# Full-HD 1080p Portrait (9:16, 1080x1920 @ Native 24fps) Ultra-Low-Latency Live Profile
+# Renders fast 640x1152 Sparse Turbo (Speech T=27 / Idle T=22), upscales in-process across all
+# 8x RTX 5090 GPUs via pre-fused FastSPAN-2x (`2xNomosUni_span_multijpg`, ~100ms idle / ~130ms speech),
+# and streams at native 24fps (zero optical-flow ghosting/shattering on fast hand gestures & glasses).
+engine:
+  profile: "1080p_9x16_turbo"
+  width: 640
+  height: 1152
+  output_width: 1080
+  output_height: 1920
+  sr_model: "span_2x"
+  target_text_tokens: 1344
+  latent_frames: 27
+  idle_latent_frames: 22
+  lead_s: 0.55
+  idle_abort: true
+
+encoder:
+  target_fps: 24
+  gop_frames: 48
+  ofa_grid: 2
+  ofa_perf_level: 1
+  cq: 19
+  temporal_aq: true
+  maxrate_kbps: 12000
+  bufsize_kbps: 18000
+
+sparse_attn:
+  mode: "on"
+  dense_layers: [0, 49]
+  win_frames: 4
+  halo_frames: 4
+  anchor_frames: 1
+  sink_video_stride: 2

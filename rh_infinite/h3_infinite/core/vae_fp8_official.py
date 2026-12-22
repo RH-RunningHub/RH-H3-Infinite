@@ -368,7 +368,8 @@ class OfficialFP8LivestreamDecoder:
             n_emit = (w0_emit + 5) if is_last else w0_emit
             next_tail = None if is_last else rgb_np[w0_emit : w0_emit + 5].astype(np.float32).copy()
             emit = rgb_np[:n_emit].copy() if copy_output else rgb_np[:n_emit]
-            dec_w.release_workspace()
+            if lt_full not in (22, 27, 42, self.default_latent_frames):
+                dec_w.release_workspace()
             if not use_explicit_tail:
                 self._prev_tail = next_tail
         else:
@@ -387,7 +388,7 @@ class OfficialFP8LivestreamDecoder:
                 emit[:5] = np.clip(np.round(blended), 0.0, 255.0).astype(np.uint8)
             if not use_explicit_tail:
                 self._prev_tail = next_tail
-            if lt_full != self.default_latent_frames:
+            if lt_full not in (22, 27, 42, self.default_latent_frames):
                 dec_s.release_workspace()
 
         if apply_deflicker:

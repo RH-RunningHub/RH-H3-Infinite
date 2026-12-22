@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rh-h3-infinite"
-version = "1.0.0"
+version = "1.1.0"
 description = "Unified Blackwell SM120 Dual-Engine Real-Time Live & Long-Video Platform: RH-H3 Infinite (8/4/1 GPU Live + Single-GPU 2+2/3+3/4+4 Seam-Zero Cinema) and SenseNova-Realita SM120 (8/4-GPU Real-Time Live + Single-GPU 5s-60s)."
 readme = "README.md"
 license = { file = "LICENSE" }

@@ -162,6 +162,26 @@ def _scrub_intra_shot_timestamps(text: str) -> str:
     return "".join(out)
 
 
+_FILE_MD5_CACHE: dict[tuple[str, int, int], str] = {}
+
+
+def _cached_file_md5(path_str: str) -> str:
+    try:
+        p = Path(path_str)
+        st = p.stat()
+        key = (str(p), int(st.st_mtime_ns), int(st.st_size))
+        hit = _FILE_MD5_CACHE.get(key)
+        if hit is not None:
+            return hit
+        digest = hashlib.md5(p.read_bytes()).hexdigest()
+        if len(_FILE_MD5_CACHE) > 256:
+            _FILE_MD5_CACHE.clear()
+        _FILE_MD5_CACHE[key] = digest
+        return digest
+    except OSError:
+        return path_str
+
+
 def compile_window_prompt_and_refs(
     win: WindowPlan,
     *,
@@ -181,13 +201,17 @@ def compile_window_prompt_and_refs(
 
     seen_vis_ids: set[str] = set()
     seen_img_hashes: set[str] = set()
-    ordered_visuals = sorted(
-        win.refs.visuals,
-        key=lambda vb: (
-            0 if (registry.get(vb.asset_id) and registry.get(vb.asset_id).status == "user_locked") else 1,  # type: ignore[union-attr]
-            0 if vb.role == "subject" else 1,
-        ),
-    )
+    def _vis_sort_key(vb: VisualRefBinding) -> tuple[int, int]:
+        if vb.role == "first_frame":
+            return (0, 0)
+        if vb.role == "last_frame":
+            return (5, 0)
+        rec_s = registry.get(vb.asset_id)
+        is_locked = bool(rec_s and rec_s.status == "user_locked")
+        if is_locked:
+            return (1 if vb.role == "subject" else 2, 0)
+        return (3 if vb.role == "subject" else 4, 0)
+    ordered_visuals = sorted(win.refs.visuals, key=_vis_sort_key)
     for vb in ordered_visuals:
         if vb.asset_id in seen_vis_ids:
             continue
@@ -198,14 +222,13 @@ def compile_window_prompt_and_refs(
         if not rec.is_ready():
             warnings.append(f"deferred_pending_visual_asset:{vb.asset_id}")
             continue
-        try:
-            fhash = hashlib.md5(Path(rec.path).read_bytes()).hexdigest()
-        except OSError:
-            fhash = rec.path
-        if fhash in seen_img_hashes:
-            warnings.append(f"dedup_same_frame_visual:{vb.asset_id}")
-            continue
-        seen_img_hashes.add(fhash)
+        is_kf = vb.role in ("first_frame", "last_frame")
+        if not is_kf:
+            fhash = _cached_file_md5(rec.path)
+            if fhash in seen_img_hashes:
+                warnings.append(f"dedup_same_frame_visual:{vb.asset_id}")
+                continue
+            seen_img_hashes.add(fhash)
         seen_vis_ids.add(vb.asset_id)
         active_visuals.append((vb, rec.path))
 
@@ -262,6 +285,9 @@ def compile_window_prompt_and_refs(
                 name_to_subject.append((vb.subject_name, s_label))
             if vb.asset_id:
                 name_to_subject.append((vb.asset_id, s_label))
+                human_id = vb.asset_id.replace("_", " ").strip()
+                if human_id != vb.asset_id and (" " in human_id or len(human_id) >= 5):
+                    name_to_subject.append((human_id, s_label))
         rv = VisualRefBinding(
             asset_id=vb.asset_id,
             role=vb.role,
@@ -286,16 +312,28 @@ def compile_window_prompt_and_refs(
             )
         )
 
+    # Official MiniMax-H3 `_build_presentation` numbers audio slots across BOTH video-embedded soundtracks
+    # (`include_audio=True`, emitted right before `<Video k>`) AND standalone `<Audio>` refs (combined max 3!).
+    audio_slot_cursor = 0
+    video_audio_slots: dict[str, str] = {}
     for idx, (vdb, path) in enumerate(active_videos, start=1):
         slot = f"<Video {idx}>"
         rec = registry.get(vdb.asset_id)
         slot_map[vdb.asset_id] = slot
+        eff_inc_audio = bool(vdb.include_audio)
+        if eff_inc_audio:
+            if audio_slot_cursor < MAX_AUDIO_REFS:
+                audio_slot_cursor += 1
+                video_audio_slots[vdb.asset_id] = f"<Audio {audio_slot_cursor}>"
+            else:
+                eff_inc_audio = False
+                warnings.append(f"downgraded_video_audio_slot_overflow:{vdb.asset_id}")
         rvd = VideoRefBinding(
             asset_id=vdb.asset_id,
             role=vdb.role,
             retention=vdb.retention,
             usage=vdb.usage or (rec.desc_en if rec else "camera motion and pacing reference"),
-            include_audio=vdb.include_audio,
+            include_audio=eff_inc_audio,
             slot=slot,
         )
         resolved_videos.append(rvd)
@@ -313,7 +351,11 @@ def compile_window_prompt_and_refs(
 
     speaker_to_audio_slot: dict[str, str] = {}
     for idx, (ab, path) in enumerate(active_audios, start=1):
-        slot = f"<Audio {idx}>"
+        if audio_slot_cursor >= MAX_AUDIO_REFS:
+            warnings.append(f"skipped_audio_slot_overflow:{ab.asset_id}")
+            continue
+        audio_slot_cursor += 1
+        slot = f"<Audio {audio_slot_cursor}>"
         rec = registry.get(ab.asset_id)
         slot_map[ab.asset_id] = slot
         sp_id = f"S{idx}"
@@ -437,7 +479,11 @@ def compile_window_prompt_and_refs(
     )
     style_raw = _sub_tags(_sanitize_prose(effective_style_src))
     sound_line = _sub_tags(_sanitize_diegetic_soundscape(win.soundscape or "Natural environmental ambience and realistic physical foley."))
-    music_line = "N/A"
+    raw_music = (win.music or "").strip()
+    if (not raw_music) or (raw_music.lower() in ("n/a", "none", "no", "silent")) or _TOXIC_SYNTH_AUDIO_RE.search(raw_music):
+        music_line = "N/A"
+    else:
+        music_line = _sub_tags(_sanitize_prose(raw_music))
 
     sub_shot_blocks: list[str] = []
     if "[Shot 2]" not in visual_body:
@@ -478,7 +524,15 @@ def compile_window_prompt_and_refs(
         for rv in resolved_visuals:
             rec = registry.get(rv.asset_id)
             literal_desc = _strip_slot_mentions((rec.desc_en if rec and rec.desc_en else rv.usage) or rv.subject_name)
-            if rv.subject_label:
+            if rv.role == "first_frame":
+                subj_lines.append(
+                    f"{rv.slot} is the opening first-frame reference anchoring the exact initial composition, subject appearance, pose, lighting, and setting at the start of [Shot 1]."
+                )
+            elif rv.role == "last_frame":
+                subj_lines.append(
+                    f"{rv.slot} is the closing last-frame reference anchoring the exact final composition, subject appearance, pose, lighting, and setting at the end of the shot."
+                )
+            elif rv.subject_label:
                 low_d = literal_desc.lower()
                 if low_d.startswith(("the ", "a ", "an ")):
                     if ", " in literal_desc:
@@ -491,7 +545,13 @@ def compile_window_prompt_and_refs(
             else:
                 subj_lines.append(f"{rv.slot} is a {rv.role} reference providing {literal_desc}.")
         for rvd in resolved_videos:
-            subj_lines.append(f"{rvd.slot} is a reference video providing {_strip_slot_mentions(rvd.usage)}.")
+            va_slot = video_audio_slots.get(rvd.asset_id, "")
+            if va_slot:
+                subj_lines.append(
+                    f"{rvd.slot} (with soundtrack {va_slot}) is a reference video providing {_strip_slot_mentions(rvd.usage)}."
+                )
+            else:
+                subj_lines.append(f"{rvd.slot} is a reference video providing {_strip_slot_mentions(rvd.usage)}.")
         for ra in resolved_audios:
             subj_s = subject_map.get(ra.subject_asset_id)
             target_sp = f"{subj_s} ({ra.speaker_id})" if subj_s else f"speaker ({ra.speaker_id})"
@@ -505,35 +565,68 @@ def compile_window_prompt_and_refs(
         if sum_body and sum_body[-1] not in ".!?":
             sum_body += "."
         summary_line = f"{task_prefix} {sum_body}"
+        ff_slots = [rv.slot for rv in resolved_visuals if rv.role == "first_frame"]
+        lf_slots = [rv.slot for rv in resolved_visuals if rv.role == "last_frame"]
+        if ff_slots and lf_slots:
+            summary_line += f" Transitions smoothly from opening first frame {ff_slots[0]} to closing last frame {lf_slots[0]}."
+        elif ff_slots:
+            summary_line += f" Opens directly from first frame {ff_slots[0]}."
+        elif lf_slots:
+            summary_line += f" Lands smoothly on closing last frame {lf_slots[0]}."
         if resolved_audios:
             summary_line += f" Reference audio {', '.join(ra.slot for ra in resolved_audios)} guides speaker voice timbre."
 
         shots_str = ", ".join(shot_labels)
+        last_shot_lbl = shot_labels[-1]
         ret_lines: list[str] = []
         for rv in resolved_visuals:
-            label = rv.subject_label or rv.slot
-            detail = _sub_tags(_sanitize_prose(rv.retention_detail or rv.usage or "visual identity is preserved"))
-            if detail and detail[-1] not in ".!?":
-                detail += "."
-            ret_lines.append(f"{label} (appears in {shots_str}): {rv.retention} - {detail}")
+            if rv.role == "first_frame":
+                ret_lines.append(
+                    f"{rv.slot} (opening first frame of [Shot 1]): fully_preserved - Matches the exact starting frame composition, identity, wardrobe, lighting, and environment before motion begins."
+                )
+            elif rv.role == "last_frame":
+                ret_lines.append(
+                    f"{rv.slot} (closing final frame of {last_shot_lbl}): fully_preserved - Transitions smoothly to land on the exact final frame composition, identity, wardrobe, lighting, and environment."
+                )
+            else:
+                label = rv.subject_label or rv.slot
+                detail = _sub_tags(_sanitize_prose(rv.retention_detail or rv.usage or "visual identity is preserved"))
+                if detail and detail[-1] not in ".!?":
+                    detail += "."
+                ret_lines.append(f"{label} (appears in {shots_str}): {rv.retention} - {detail}")
         for rvd in resolved_videos:
-            ret_lines.append(f"{rvd.slot} (camera and motion structure): {rvd.retention} - {rvd.usage}.")
+            va_slot = video_audio_slots.get(rvd.asset_id, "")
+            if va_slot:
+                ret_lines.append(
+                    f"{rvd.slot} & {va_slot} (camera, motion, and soundtrack structure): {rvd.retention} - {rvd.usage}."
+                )
+            else:
+                ret_lines.append(f"{rvd.slot} (camera and motion structure): {rvd.retention} - {rvd.usage}.")
         for ra in resolved_audios:
             ret_lines.append(f"{ra.slot}: reference - voice timbre guides dialogue delivery without copying the original signal.")
 
         ref_mentions: list[str] = []
-        unbound_subjects: list[str] = []
-        full_body_check = visual_body + " " + " ".join(sub_shot_blocks)
+        full_body_check = " ".join([opening_line, visual_body, *sub_shot_blocks, *dialogue_sentences])
         for rv in resolved_visuals:
-            if rv.subject_label and rv.subject_label not in full_body_check:
-                unbound_subjects.append(f"{rv.subject_label} ({rv.subject_name or rv.asset_id})")
+            if rv.role == "first_frame":
+                if rv.slot not in full_body_check:
+                    ref_mentions.append(f"opens directly on the exact first-frame composition and appearance of {rv.slot}")
+            elif rv.role == "last_frame":
+                if rv.slot not in full_body_check:
+                    ref_mentions.append(f"transitions smoothly to end on the exact closing final frame of {rv.slot}")
+            elif rv.subject_label and rv.subject_label not in full_body_check:
+                if rv.role == "location":
+                    ref_mentions.append(f"set in {rv.subject_label}")
+                elif rv.role == "prop":
+                    ref_mentions.append(f"incorporating {rv.subject_label}")
+                else:
+                    ref_mentions.append(f"featuring {rv.subject_label}")
+                warnings.append(f"auto_bound_subject_in_body:{rv.subject_label} ({rv.subject_name or rv.asset_id})")
             elif not rv.subject_label and rv.slot not in full_body_check:
                 ref_mentions.append(f"lighting and atmosphere follow {rv.slot}")
         for rvd in resolved_videos:
             if rvd.slot not in full_body_check:
                 ref_mentions.append(f"camera rhythm and motion follow {rvd.slot}")
-        for us in unbound_subjects:
-            errors.append(f"unbound_subject_in_body:{us}")
 
         if style_raw.lower().startswith("the target video"):
             style_header = style_raw if style_raw[-1] in ".!?" else style_raw + "."
@@ -563,7 +656,8 @@ def compile_window_prompt_and_refs(
             shot1_parts.append(clean_vb)
         if cam_line:
             shot1_parts.append(cam_line)
-        if dialogue_sentences and "<d>" not in full_body_check:
+        body_only_check = visual_body + " " + " ".join(sub_shot_blocks)
+        if dialogue_sentences and "<d>" not in body_only_check:
             shot1_parts.extend(dialogue_sentences)
 
         shot_lines = [" ".join(shot1_parts)]
@@ -703,7 +797,7 @@ def validate_window_firewall(
     p = cw.prompt
     n_img = sum(1 for r in cw.ref_specs if r.kind == "image")
     n_vid = sum(1 for r in cw.ref_specs if r.kind == "video")
-    n_aud = sum(1 for r in cw.ref_specs if r.kind == "audio")
+    n_aud = sum(1 for r in cw.ref_specs if r.kind == "audio" or (r.kind == "video" and r.include_video_audio))
 
     for m in re.finditer(r"<Picture\s+(\d+)>", p):
         idx = int(m.group(1))

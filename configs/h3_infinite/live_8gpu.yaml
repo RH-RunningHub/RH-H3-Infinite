@@ -7,17 +7,22 @@ engine:
   topology: "tp4_cp2"
   tp_size: 4
   cp_size: 2
-  profile: "768p_9x16_rt"
-  width: 768
-  height: 1344
-  latent_frames: 37
-  idle_latent_frames: 37
+  profile: "1080p_9x16_vfx"
+  width: 640
+  height: 1152
+  output_width: 1080
+  output_height: 1920
+  sr_model: "nvvfx_vsr"
+  sr_quality: "HIGHBITRATE_ULTRA"
+  target_text_tokens: 1408
+  latent_frames: 27
+  idle_latent_frames: 22
   pace_realtime: true
-  lead_s: 1.40
+  lead_s: 0.68
   idle_abort: true
 
 sparse_attn:
-  mode: "auto"
+  mode: "on"
   dense_layers: [0, 49]
   win_frames: 4
   halo_frames: 4

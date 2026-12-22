@@ -547,7 +547,6 @@ class ResidentStack(torch.nn.Module):
             self.gathered = None
             del block
             gc.collect()
-            for device in range(n_gpus):
-                with torch.cuda.device(device):
-                    torch.cuda.empty_cache()
+            # Do NOT call `torch.cuda.empty_cache()` here: boot-time CUDAGraphs (`QwenTP` + `DecodeGraph`)
+            # rely on allocator pools staying mapped.
         return result

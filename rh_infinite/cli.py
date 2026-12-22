@@ -9,6 +9,7 @@ Subcommands:
   - `quantize`      : Export universal single-file SM120 NVFP4 weights (`--engine h3|realita --output <file.safetensors>`)
   - `build-kernels` : Compile SM120 CUDA & OpenMP C++ kernels (`--all | --h3 | --realita`)
   - `doctor`        : Hardware, CUDA 13.0/SM120, PCIe ACS, 22 `.so`, deps & `.env` diagnostic check
+  - `hosts`         : Host Character Library Management Framework (`list | validate | show | clone`)
   - `download`      : Dual-mirror (`hf` / `modelscope`) Model Zoo & single-file NVFP4 downloader
 """
 
@@ -524,10 +525,24 @@ def _cmd_live(args: argparse.Namespace) -> int:
     eng = args.engine.strip().lower()
     out_dir = Path(args.out_dir) if args.out_dir else (resolve_output_dir() / "live_studio")
     out_dir.mkdir(parents=True, exist_ok=True)
+    gov_preset = str(args.governance).strip() if getattr(args, "governance", None) else ""
+    llm_url = str(args.llm_base_url).strip() if getattr(args, "llm_base_url", None) else ""
+    llm_model = str(args.llm_model).strip() if getattr(args, "llm_model", None) else ""
+    llm_thinking = str(args.llm_thinking).strip() if getattr(args, "llm_thinking", None) else ""
 
     if eng == "h3":
         from rh_infinite.common.config import load_studio_config
         from rh_infinite.h3_infinite.live.driver import run_live_driver
+
+        agent_ov: dict[str, Any] = {"mode": args.mode}
+        if gov_preset:
+            agent_ov["governance_preset"] = gov_preset
+        if llm_url:
+            agent_ov["llm_base_url"] = llm_url
+        if llm_model:
+            agent_ov["llm_model"] = llm_model
+        if llm_thinking:
+            agent_ov["llm_thinking"] = llm_thinking
 
         overrides: dict[str, Any] = {
             "engine": {
@@ -538,16 +553,29 @@ def _cmd_live(args: argparse.Namespace) -> int:
                 "seed": int(args.seed),
                 "pace_realtime": not bool(args.no_pace),
             },
-            "agent": {"mode": args.mode},
+            "agent": agent_ov,
             "egress": {
                 "hls_enabled": bool(args.hls),
                 "record_mp4": bool(args.record_mp4),
             },
         }
-        if args.width > 0:
-            overrides["engine"]["width"] = int(args.width)
-        if args.height > 0:
-            overrides["engine"]["height"] = int(args.height)
+        if args.width > 0 and args.height > 0:
+            if "vfx" in str(args.profile or "").lower():
+                from rh_infinite.common.config import vfx_1080p_geometry
+
+                rw, rh, ow, oh = vfx_1080p_geometry(args.width, args.height)
+                overrides["engine"]["width"] = rw
+                overrides["engine"]["height"] = rh
+                overrides["engine"]["output_width"] = ow
+                overrides["engine"]["output_height"] = oh
+            else:
+                overrides["engine"]["width"] = int(args.width)
+                overrides["engine"]["height"] = int(args.height)
+        else:
+            if args.width > 0:
+                overrides["engine"]["width"] = int(args.width)
+            if args.height > 0:
+                overrides["engine"]["height"] = int(args.height)
         if args.ref_image:
             overrides["engine"]["ref_image"] = args.ref_image
         if args.ref_audio:
@@ -587,6 +615,10 @@ def _cmd_live(args: argparse.Namespace) -> int:
         ref_audio=args.ref_audio or "",
         drive_audio=args.drive_audio or "",
         out_dir=out_dir,
+        governance=gov_preset,
+        llm_base_url=llm_url,
+        llm_model=llm_model,
+        llm_thinking=(llm_thinking or "off"),
         max_chunks=int(args.max_chunks or 0),
         no_pace=bool(args.no_pace),
         record_mp4=bool(args.record_mp4),
@@ -845,6 +877,80 @@ def _cmd_quantize(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_hosts(args: argparse.Namespace) -> int:
+    """Host Character Library Management Framework CLI (`rh-infinite hosts ...`)."""
+    from rh_infinite.agent.grounding import get_default_registry
+
+    reg = get_default_registry()
+    act = args.hosts_action
+
+    if act == "list":
+        rows = reg.list_metadata(include_invalid=bool(args.include_invalid))
+        if args.json:
+            print(json.dumps(rows, ensure_ascii=False, indent=2))
+            return 0
+        print(f"=== RH-Infinite Host Library ({len(rows)} host(s)) ===")
+        for h in rows:
+            v_tag = "VALID" if h.get("valid", True) else "INVALID"
+            a_tag = "assets=OK" if h.get("assets_installed") else "assets=MISSING"
+            print(
+                f"  - {h['host_id']:<28} [{v_tag:<7}] {h.get('language','?'):<2}/{h.get('gender','?'):<6} "
+                f"{h.get('width',0)}x{h.get('height',0)} | {a_tag:<14} | {h.get('name','')} — {h.get('display_title','')}"
+            )
+        return 0
+
+    if act == "validate":
+        reports = [reg.validate(args.host_id)] if args.host_id else reg.validate_all()
+        all_ok = all(r.valid for r in reports)
+        if args.json:
+            print(json.dumps({"all_valid": all_ok, "reports": [r.to_dict() for r in reports]}, ensure_ascii=False, indent=2))
+        else:
+            for r in reports:
+                mark = "OK" if r.valid else "FAIL"
+                sz = f"{r.image_size[0]}x{r.image_size[1]}" if r.image_size else "none"
+                print(
+                    f"  [{mark:<4}] {r.host_id:<28} img={r.image_exists}({sz}) aud={r.audio_exists}(ch={r.audio_channels}) "
+                    f"errs={len(r.errors)} warns={len(r.warnings)}"
+                )
+                for e in r.errors:
+                    print(f"         ERROR: {e}")
+                for w in r.warnings:
+                    print(f"         WARN : {w}")
+            print(f"Summary: {sum(1 for r in reports if r.valid)}/{len(reports)} valid")
+        return 0 if (all_ok or not args.strict) else 1
+
+    if act == "show":
+        try:
+            pkg = reg.load(args.host_id)
+        except FileNotFoundError:
+            print(f"[ERROR] Host not found: {args.host_id}", file=sys.stderr)
+            return 1
+        rep = reg.validate(pkg)
+        if args.json:
+            print(json.dumps({"host": pkg.to_yaml_dict(), "validation": rep.to_dict()}, ensure_ascii=False, indent=2))
+        else:
+            import yaml
+
+            print(yaml.safe_dump(pkg.to_yaml_dict(), allow_unicode=True, sort_keys=False, width=120))
+        return 0
+
+    if act == "clone":
+        ov: dict[str, Any] = {}
+        if args.name:
+            ov.setdefault("persona", {})["name"] = args.name
+        if args.display_title:
+            ov["display_title"] = args.display_title
+        try:
+            pkg = reg.clone(args.src_host_id, args.new_host_id, overrides=ov or None, persist=True)
+        except Exception as exc:
+            print(f"[ERROR] Clone failed: {exc}", file=sys.stderr)
+            return 1
+        print(f"[hosts] Cloned {args.src_host_id} -> {pkg.host_id} ({pkg.source_path})")
+        return 0
+
+    return 2
+
+
 def _cmd_download(args: argparse.Namespace) -> int:
     targets = list(DOWNLOAD_CATALOG.keys()) if args.target == "all" else [args.target]
     source = args.source.strip().lower()
@@ -945,8 +1051,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_live.add_argument("--engine", default="h3", choices=["h3", "realita"])
     p_live.add_argument("--gpus", type=int, default=8, choices=[1, 4, 8])
     p_live.add_argument("--host-id", "--host", dest="host_id", default="chloe_neon_en_female")
-    p_live.add_argument("--profile", default="768p_9x16_rt")
+    p_live.add_argument("--profile", default="1080p_9x16_vfx")
     p_live.add_argument("--mode", default="passive", choices=["passive", "proactive"])
+    p_live.add_argument(
+        "--governance",
+        default=None,
+        help="Governance compliance preset (e.g. douyin_live, cn_live_strict, open_creative) or YAML path",
+    )
+    p_live.add_argument("--llm-base-url", default=None, help="Override OpenAI-compatible LLM base URL")
+    p_live.add_argument("--llm-model", default=None, help="Override LLM model identifier")
+    p_live.add_argument("--llm-thinking", default=None, choices=["off", "on", "auto"], help="LLM thinking mode")
     p_live.add_argument("--out-dir", default=None)
     p_live.add_argument("--server-url", default=None)
     p_live.add_argument("--direct", action="store_true", help="Run engine in-process without persistent serve daemon")
@@ -1070,7 +1184,33 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_doc.set_defaults(func=_cmd_doctor)
 
-    # 9. download
+    # 9. hosts (Host Character Library Management Framework)
+    p_hosts = sub.add_parser("hosts", help="Manage Host Character Library (list, validate, show, clone)")
+    h_sub = p_hosts.add_subparsers(dest="hosts_action", required=True)
+    p_hl = h_sub.add_parser("list", help="List all hosts in the character library")
+    p_hl.add_argument("--json", action="store_true")
+    p_hl.add_argument("--include-invalid", action="store_true")
+    p_hl.set_defaults(func=_cmd_hosts)
+
+    p_hv = h_sub.add_parser("validate", help="Validate one or all HostPackage v2 configs & assets")
+    p_hv.add_argument("host_id", nargs="?", default=None)
+    p_hv.add_argument("--json", action="store_true")
+    p_hv.add_argument("--strict", action="store_true", help="Exit non-zero if any host fails validation")
+    p_hv.set_defaults(func=_cmd_hosts)
+
+    p_hs = h_sub.add_parser("show", help="Show full YAML/JSON specification for a host")
+    p_hs.add_argument("host_id")
+    p_hs.add_argument("--json", action="store_true")
+    p_hs.set_defaults(func=_cmd_hosts)
+
+    p_hc = h_sub.add_parser("clone", help="Clone an existing host into a new validated HostPackage v2")
+    p_hc.add_argument("src_host_id")
+    p_hc.add_argument("new_host_id")
+    p_hc.add_argument("--name", default=None)
+    p_hc.add_argument("--display-title", default=None)
+    p_hc.set_defaults(func=_cmd_hosts)
+
+    # 10. download
     p_dl = sub.add_parser("download", help="Download single-file NVFP4 weights, base models, upscaler, or host assets")
     p_dl.add_argument(
         "--target",

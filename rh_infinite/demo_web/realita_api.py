@@ -19,12 +19,23 @@ import re
 import threading
 import time
 import uuid
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import APIRouter, File, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
+
+from .shared import (
+    MAX_CACHED_JOBS,
+    MonotonicEventRing,
+    atomic_write_json,
+    read_json_safe,
+    read_upload_capped,
+    resolve_child_path,
+    validate_safe_id,
+)
 
 _SAFE_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
@@ -80,14 +91,11 @@ class _RealitaJob:
         self.metrics: dict[str, Any] = {}
         self.mp4_name: str = ""
         self.wav_name: str = ""
-        self.events: list[dict[str, Any]] = []
+        self.events = MonotonicEventRing()
 
     def push(self, ev: dict[str, Any]) -> None:
         with self.lock:
-            item = {**ev, "ts": time.time()}
-            self.events.append(item)
-            if len(self.events) > 100:
-                self.events = self.events[-100:]
+            self.events.push(ev)
             self.updated_at = time.time()
 
     def to_dict(self) -> dict[str, Any]:
@@ -119,15 +127,12 @@ def build_realita_router(realita_root: Path) -> APIRouter:
     uploads_dir.mkdir(parents=True, exist_ok=True)
 
     router = APIRouter()
-    jobs: dict[str, _RealitaJob] = {}
+    jobs: OrderedDict[str, _RealitaJob] = OrderedDict()
     jobs_lock = threading.Lock()
     gpu_busy_lock = threading.Lock()
 
     def _safe_id(jid: str) -> str:
-        clean = _SAFE_RE.sub("", jid)
-        if not clean or clean != jid:
-            raise ValueError(f"Invalid job_id={jid!r}")
-        return clean
+        return validate_safe_id(jid, label="job_id")
 
     @router.get("/api/v1/realita/presets")
     def get_presets():
@@ -172,8 +177,8 @@ def build_realita_router(realita_root: Path) -> APIRouter:
         allowed = {".png", ".jpg", ".jpeg", ".webp"} if kind == "image" else {".wav", ".mp3", ".flac", ".m4a"}
         if suf not in allowed:
             return JSONResponse({"ok": False, "error": f"unsupported extension {suf} for {kind}"}, status_code=400)
-        data = await file.read()
-        if len(data) > 32 * 1024 * 1024:
+        data = await read_upload_capped(file, max_bytes=32 * 1024 * 1024)
+        if data is None:
             return JSONResponse({"ok": False, "error": "file too large (max 32MB)"}, status_code=413)
         dst = uploads_dir / f"{kind}_{uuid.uuid4().hex[:8]}_{orig}"
         dst.write_bytes(data)
@@ -189,6 +194,12 @@ def build_realita_router(realita_root: Path) -> APIRouter:
         job = _RealitaJob(job_id, req, jdir)
         with jobs_lock:
             jobs[job_id] = job
+            if len(jobs) > MAX_CACHED_JOBS:
+                for old_jid in list(jobs.keys()):
+                    if len(jobs) <= MAX_CACHED_JOBS:
+                        break
+                    if old_jid != job_id and jobs[old_jid].status in ("done", "error"):
+                        jobs.pop(old_jid, None)
 
         def _worker() -> None:
             with gpu_busy_lock:
@@ -228,14 +239,14 @@ def build_realita_router(realita_root: Path) -> APIRouter:
                         job.mp4_name = mp4_p.name if mp4_p.is_file() else ""
                         job.wav_name = wav_p.name if (wav_p and wav_p.is_file()) else ""
                     meta = job.to_dict()
-                    (jdir / "job.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+                    atomic_write_json(jdir / "job.json", meta)
                     job.push({"type": "complete", "job": meta})
                 except Exception as exc:
                     with job.lock:
                         job.status = "error"
                         job.error = str(exc)
                     meta = job.to_dict()
-                    (jdir / "job.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+                    atomic_write_json(jdir / "job.json", meta)
                     job.push({"type": "error", "error": str(exc)})
 
         threading.Thread(target=_worker, daemon=True, name=f"realita-1gpu-{job_id}").start()
@@ -251,9 +262,11 @@ def build_realita_router(realita_root: Path) -> APIRouter:
             j = jobs.get(jid)
         if j is not None:
             return JSONResponse({"ok": True, "job": j.to_dict()})
-        meta_p = realita_root / jid / "job.json"
-        if meta_p.is_file():
-            return JSONResponse({"ok": True, "job": json.loads(meta_p.read_text(encoding="utf-8"))})
+        meta_p = resolve_child_path(realita_root, jid, "job.json")
+        if meta_p is not None and meta_p.is_file():
+            raw = read_json_safe(meta_p, default=None)
+            if isinstance(raw, dict):
+                return JSONResponse({"ok": True, "job": raw})
         return JSONResponse({"ok": False, "error": "job not found"}, status_code=404)
 
     @router.get("/api/v1/realita/jobs/{job_id}/events")
@@ -274,13 +287,15 @@ def build_realita_router(realita_root: Path) -> APIRouter:
                 if await request.is_disconnected():
                     break
                 with j.lock:
-                    batch = j.events[cursor:]
-                    cursor = len(j.events)
+                    gap_before, cursor, batch = j.events.read_since(cursor)
                     status = j.status
+                if gap_before > 0:
+                    yield f"event: gap\ndata: {json.dumps({'dropped_before': gap_before})}\n\n"
+                    hb = time.monotonic()
                 for ev in batch:
                     yield f"event: realita\ndata: {json.dumps(ev, ensure_ascii=False)}\n\n"
                     hb = time.monotonic()
-                if status in ("done", "error") and cursor >= len(j.events):
+                if status in ("done", "error") and not batch:
                     break
                 if (time.monotonic() - hb) >= 2.0:
                     hb = time.monotonic()
@@ -301,7 +316,7 @@ def build_realita_router(realita_root: Path) -> APIRouter:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
         jdir = (realita_root / jid).resolve()
         target = (jdir / filename).resolve()
-        if not str(target).startswith(str(jdir)) or not target.is_file():
+        if not target.is_relative_to(jdir) or target == jdir or not target.is_file():
             return JSONResponse({"ok": False, "error": "media not found"}, status_code=404)
         return FileResponse(target, headers={"Cache-Control": "no-store"})
 

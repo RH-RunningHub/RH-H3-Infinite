@@ -1,12 +1,15 @@
-# Fast 640p Portrait (9:16, 640x1152, 737k px) Dense Real-Time Profile (RTF ~0.82)
+# Fast 640p Portrait (9:16, 640x1152, 737k px) Full-Dense Real-Time Profile
+# Verified on 8x RTX 5090: T=27 (2.83s), 100% Full Dense Attention (zero sparse approx),
+# target_text_tokens=1344 (611-token prompt room, zero dialogue truncation),
+# steady E2E ~2.55-2.58s (RTF ~0.90-0.91), +33% shorter window & crisp real-time tempo.
 engine:
   profile: "640p_9x16_rt"
   width: 640
   height: 1152
-  target_text_tokens: 1152
-  latent_frames: 37
-  idle_latent_frames: 37
-  lead_s: 0.65
+  target_text_tokens: 1344
+  latent_frames: 27
+  idle_latent_frames: 27
+  lead_s: 0.70
   idle_abort: true
 
 sparse_attn:

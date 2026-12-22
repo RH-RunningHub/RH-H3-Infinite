@@ -39,7 +39,7 @@ class DynamicCanvasManager:
         dit: Any,
         wstore: Any,
         n_gpus: int = 8,
-        max_cached_stacks: int = 2,
+        max_cached_stacks: int = 3,
         sparse_dense_layers: set[int] | None = None,
         sparse_win_frames: int = 4,
         sparse_halo_frames: int = 4,
@@ -88,6 +88,28 @@ class DynamicCanvasManager:
         while self._cache:
             self._evict_oldest()
 
+    def evict_stack(self, stack: Any) -> bool:
+        """Evict a specific stack (e.g., if initial forward OOMs) so failed canvases never leak VRAM."""
+        for sig, entry in list(self._cache.items()):
+            if entry.stack is stack:
+                try:
+                    import torch
+
+                    if torch.cuda.is_available():
+                        for d in range(min(self.n_gpus, torch.cuda.device_count())):
+                            torch.cuda.synchronize(d)
+                except Exception:
+                    pass
+                self._cache.pop(sig, None)
+                try:
+                    entry.stack.end_request()
+                except Exception:
+                    pass
+                del entry
+                gc.collect()
+                return True
+        return False
+
     def acquire(
         self,
         *,
@@ -102,23 +124,38 @@ class DynamicCanvasManager:
         uses_audio_ref: bool,
         sparse_mode: str = "auto",
         max_resident: int | None = None,
+        use_cuda_graphs: bool = True,
     ) -> tuple[OmniRefSlotSetup, Any, bool]:
         """Return `(setup, stack, cache_hit)` for the requested shape & ref layout."""
         from rh_infinite.h3_infinite.core.dit.live_engine_helpers import NVFP4CanvasStack
 
         use_sparse = self.resolve_sparse(sparse_mode, width, height)
-        fast_sig = (
-            *OmniRefSlotSetup.compute_layout_signature(
-                text_token_tags=text_token_tags,
-                condition_latents=condition_latents,
-                audio_condition_latents=audio_condition_latents,
-                width=width,
-                height=height,
-                latent_frames=latent_frames,
-                uses_audio_ref=uses_audio_ref,
-            ),
-            use_sparse,
+        use_cg = bool(use_cuda_graphs)
+        base_fast_sig = OmniRefSlotSetup.compute_layout_signature(
+            text_token_tags=text_token_tags,
+            condition_latents=condition_latents,
+            audio_condition_latents=audio_condition_latents,
+            width=width,
+            height=height,
+            latent_frames=latent_frames,
+            uses_audio_ref=uses_audio_ref,
+            references=references,
         )
+        # Guard CP2 Sparse Attention against heavy 9+3 reference prefixes crowding/overflowing Half-0!
+        if use_sparse and self.n_gpus >= 8:
+            # Fast conservative check before constructing OmniRefSlotSetup
+            _, _, t_val, n_text_f, ncv_f, nca_f, _, _, _, _ = base_fast_sig
+            rpf_f = (int(height) // 32) * (int(width) // 32)
+            at_f = int(round((((t_val - 2) // 5) * 17 + 5) / 24.0 * 40.0))
+            vstart_est = n_text_f + ncv_f + nca_f + 2 * at_f
+            seq_est = vstart_est + t_val * rpf_f
+            t0_tiles = (((seq_est + 1) // 2) + 127) // 128
+            sink_tiles = (vstart_est + 127) // 128
+            anc_tiles = max(2, self.sparse_anchor_frames * max(1, (rpf_f + 127) // 128))
+            if sink_tiles + anc_tiles > t0_tiles - 4:
+                use_sparse = False
+
+        fast_sig = (*base_fast_sig, use_sparse, use_cg)
         existing = self._cache.get(fast_sig)
         if existing is not None:
             self._cache.move_to_end(fast_sig)
@@ -140,7 +177,16 @@ class DynamicCanvasManager:
             latent_frames=latent_frames,
             uses_audio_ref=uses_audio_ref,
         )
-        sig = (*setup.layout_signature(), use_sparse)
+        # Exact post-layout guard: ensure CP2 Sparse never truncates reference sink tokens across Half-0/Half-1
+        if use_sparse and self.n_gpus >= 8:
+            vstart_exact = int(setup.meta["video_indices"][setup.ncv].item())
+            t0_tiles = (((setup.seq_len + 1) // 2) + 127) // 128
+            sink_tiles = (vstart_exact + 127) // 128
+            anc_tiles = max(2, self.sparse_anchor_frames * max(1, (setup.rpf + 127) // 128))
+            if sink_tiles + anc_tiles > t0_tiles - 4:
+                use_sparse = False
+
+        sig = (*setup.layout_signature(), use_sparse, use_cg)
         existing = self._cache.get(sig)
         if existing is not None:
             self._cache.move_to_end(sig)
@@ -152,7 +198,21 @@ class DynamicCanvasManager:
             return existing.setup, existing.stack, True
 
         eff_max = self.max_cached_stacks if max_resident is None else max(1, int(max_resident))
-        keep_limit = 0 if (setup.seq_len > 46000 or eff_max <= 1) else (eff_max - 1)
+        # Guard OOM on heavy DENSE canvases (Cinema 1344x768) while allowing Live's lightweight
+        # CP2-sparse canvases to stay co-resident:
+        #   - Compact 640-class sparse (S<=26k, ncv<=1024): allow up to 4 slots (Base T27/T22_a0 + Ref2 T27/T22_a0)
+        #   - Larger 768x1344 sparse (S~40k): cap at 3 slots (Speech + Idle + onset)
+        #   - Heavy dense (S>36k) or S>52k or ncv>1600: keep_limit=0 (single active stack)
+        is_compact_sparse = use_sparse and setup.seq_len <= 26000 and setup.ncv <= 1024
+        if not is_compact_sparse and eff_max > 3:
+            eff_max = 3
+        is_heavy = (
+            (not use_sparse and setup.seq_len > 36000)
+            or setup.seq_len > 52000
+            or setup.ncv > 1600
+            or eff_max <= 1
+        )
+        keep_limit = 0 if is_heavy else (eff_max - 1)
         while len(self._cache) > keep_limit:
             self._evict_oldest()
 
@@ -163,6 +223,7 @@ class DynamicCanvasManager:
             "sparse_halo_frames": self.sparse_halo_frames,
             "sparse_anchor_frames": self.sparse_anchor_frames,
             "sparse_sink_video_stride": self.sparse_sink_video_stride,
+            "use_cuda_graphs": use_cg,
         }
         try:
             params = inspect.signature(NVFP4CanvasStack.__init__).parameters

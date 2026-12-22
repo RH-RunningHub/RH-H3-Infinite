@@ -28,6 +28,7 @@ from typing import Any
 
 from ..config import EncoderConfig, redact_url
 from .fmp4_hub import FMP4HubServer, parse_mp4_stream, resolve_hub_sock_path
+from .ofa_interp import HardwareOFAInterpolator
 from .sinks import BaseEgressSink, HLSSink, RecordMP4Sink, RTMPSink, SinkSpec, SRTSink
 
 
@@ -73,24 +74,25 @@ class EgressManager:
         self._audio_xfade_n = max(64, int(round(self.audio_sr_in * (xfade_ms / 1000.0))))
 
         self.audio_polish = audio_polish or LiveAudioBedPolish(sr=self.audio_sr_in, bed_db=-56.0, floor_db=-70.0)
-        # Crisp zero-ghosting OpenMP C++17 `libh3_deflicker_cpu.so`:
-        # Restores Dec-11 crisp alpha (0.45 / 0.28) and tight motion release (tau 2.5..7.5, bilat 3.5)
-        # so expressive unlocked hand/head motion stays razor-sharp with zero trailing/blur!
+        self.bypass_audio_polish: bool = False
+        # Ultra-clean zero-ghosting OpenMP C++17 `libh3_deflicker_cpu.so`:
+        # Preserves 2px 1080p glasses rims, eyelashes, silver hair strands, and fast speech lips
+        # with ZERO EMA trail while still suppressing isolated 17f static-pixel micro-shimmer.
         self.deflicker = Causal17fDeflicker(
-            damping=0.90,
-            decay=0.92,
+            damping=0.88,
+            decay=0.90,
             active_mods=(0, 1, 2),
             spatial_stabilize=True,
-            alpha_static=0.45,
-            alpha_keyframe=0.28,
-            tau_lo=2.5,
-            tau_hi=7.5,
-            impulse_protect_lo=6.0,
-            impulse_protect_hi=14.0,
+            alpha_static=0.75,
+            alpha_keyframe=0.58,
+            tau_lo=0.8,
+            tau_hi=2.4,
+            impulse_protect_lo=2.8,
+            impulse_protect_hi=7.0,
             enable_2f_impulse=False,
-            bilat_sigma_r=3.5,
-            bilat_coh_lo=2.0,
-            bilat_coh_hi=5.5,
+            bilat_sigma_r=2.0,
+            bilat_coh_lo=0.8,
+            bilat_coh_hi=2.4,
             device="cpu",
         )
         self._prev_audio_tail: Any = None
@@ -106,6 +108,10 @@ class EgressManager:
         self.audio_w: int = -1
         self.log_f: Any = None
         self._fmp4_reader: threading.Thread | None = None
+        self.in_fps: int = 24
+        self.out_fps: int = self.in_fps
+        self.ofa_interp: HardwareOFAInterpolator | None = None
+        self._init_ofa_interpolator()
         self._start_encoder_proc()
 
         # Async frame/audio post-processing worker (overlaps 100% with next DiT window!)
@@ -137,6 +143,39 @@ class EgressManager:
         self._ctrl_thread = threading.Thread(target=self._control_loop, name="egress-control", daemon=True)
         self._ctrl_thread.start()
 
+    def _init_ofa_interpolator(self) -> None:
+        if self.ofa_interp is not None:
+            self.ofa_interp.close()
+            self.ofa_interp = None
+        req_fps = max(self.in_fps, int(getattr(self.encoder_cfg, "target_fps", self.in_fps) or self.in_fps))
+        if req_fps > self.in_fps:
+            try:
+                self.ofa_interp = HardwareOFAInterpolator(
+                    width=self.width,
+                    height=self.height,
+                    src_fps=self.in_fps,
+                    dst_fps=req_fps,
+                    gpu_index=int(self.encoder_cfg.gpu_index),
+                    pref_grid=int(getattr(self.encoder_cfg, "ofa_grid", 2)),
+                    perf_level=int(getattr(self.encoder_cfg, "ofa_perf_level", 1)),
+                )
+                self.out_fps = req_fps
+                print(
+                    f"[EgressManager] Hardware OFA frame interpolation enabled: "
+                    f"{self.in_fps}fps -> {self.out_fps}fps (GPU:{self.encoder_cfg.gpu_index}, "
+                    f"grid={self.ofa_interp.grid_size}x{self.ofa_interp.grid_size})",
+                    flush=True,
+                )
+                return
+            except Exception as exc:
+                print(
+                    f"[EgressManager] Hardware OFA {self.in_fps}->{req_fps}fps unavailable ({exc}); "
+                    f"falling back to native {self.in_fps}fps",
+                    flush=True,
+                )
+                self.ofa_interp = None
+        self.out_fps = self.in_fps
+
     def _start_encoder_proc(self) -> None:
         ffmpeg = shutil.which("ffmpeg") or "ffmpeg"
         ec = self.encoder_cfg
@@ -147,11 +186,12 @@ class EgressManager:
             vf_args = ["-vf", "deband=1thr=0.035:2thr=0.035:3thr=0.035:range=20:blur=1:coupling=1"]
 
         if ec.video_codec == "h264_nvenc":
+            target_bv = f"{max(1500, int(ec.maxrate_kbps * 0.72))}k" if ec.maxrate_kbps > 0 else "0"
             v_args = [
                 "-c:v", "h264_nvenc",
                 "-preset", ec.preset,
                 "-tune", ec.tune,
-                "-rc", "vbr", "-cq", str(ec.cq), "-b:v", "0",
+                "-rc", "vbr", "-cq", str(ec.cq), "-b:v", target_bv,
             ]
             if ec.tune in ("ull", "ll"):
                 v_args += ["-zerolatency", "1", "-forced-idr", "1"]
@@ -182,7 +222,7 @@ class EgressManager:
         cmd = [
             ffmpeg, "-y", "-nostdin", "-hide_banner", "-loglevel", "warning",
             "-probesize", "32768", "-analyzeduration", "0", "-thread_queue_size", "512",
-            "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{self.width}x{self.height}", "-r", "24", "-i", "pipe:0",
+            "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{self.width}x{self.height}", "-r", str(self.out_fps), "-i", "pipe:0",
             "-probesize", "32768", "-analyzeduration", "0", "-thread_queue_size", "512",
             "-f", "f32le", "-ar", str(self.audio_sr_in), "-ac", "2", "-channel_layout", "stereo", "-i", f"pipe:{audio_r}",
             "-map", "0:v:0", "-map", "1:a:0",
@@ -248,6 +288,10 @@ class EgressManager:
                 pass
             self.log_f = None
 
+    def set_audio_polish_bypass(self, bypass: bool) -> None:
+        """Toggle raw unprocessed audio passthrough (e.g. ASMR micro-foley) with zero stream interruption."""
+        self.bypass_audio_polish = bool(bypass)
+
     def reconfigure(
         self,
         *,
@@ -268,10 +312,13 @@ class EgressManager:
             self.deflicker.reset()
             self._prev_audio_tail = None
             if int(width) == self.width and int(height) == self.height:
+                if self.ofa_interp is not None:
+                    self.ofa_interp.mark_cut()
                 return
             self._stop_encoder_proc()
             self.width = int(width)
             self.height = int(height)
+            self._init_ofa_interpolator()
             self.hub.reset_stream_epoch()
             self._start_encoder_proc()
         self._write_status_snapshot()
@@ -340,7 +387,9 @@ class EgressManager:
         return {
             "width": self.width,
             "height": self.height,
-            "fps": 24,
+            "fps": self.out_fps,
+            "in_fps": self.in_fps,
+            "ofa_grid": self.ofa_interp.grid_size if self.ofa_interp is not None else 0,
             "audio_sr_out": self.audio_sr_out,
             "video_codec": self.encoder_cfg.video_codec,
             "hub": self.hub.stats(),
@@ -419,9 +468,15 @@ class EgressManager:
                     if self.proc is None or self.proc.stdin is None or self.audio_w < 0:
                         continue
                     rgb_u8 = self.deflicker.process_chunk(rgb_u8)
+                    n_in_frames = len(rgb_u8)
+                    rgb_out = (
+                        self.ofa_interp.process_chunk(rgb_u8, reset=(cur_f == 0))
+                        if self.ofa_interp is not None
+                        else rgb_u8
+                    )
                     wave_lim = lookahead_audio_limiter(wave_t, target=self.limiter_target)
                     pcm_lim, a_off, a_cnt = slice_window_audio(
-                        wave_lim, cur_f, len(rgb_u8), cut, fps=24, sr=self.audio_sr_in
+                        wave_lim, cur_f, n_in_frames, cut, fps=self.in_fps, sr=self.audio_sr_in
                     )
                     xf = min(self._audio_xfade_n, pcm_lim.shape[1] // 4)
                     if self._prev_audio_tail is not None and xf > 0 and self._prev_audio_tail.shape[1] >= xf:
@@ -432,11 +487,13 @@ class EgressManager:
                             self._prev_audio_tail[:, :xf] * w_prev[None, :] + pcm_lim[:, :xf] * w_curr[None, :]
                         )
                     tail_end = a_off + a_cnt + xf
-                    if tail_end <= wave_lim.shape[1]:
-                        self._prev_audio_tail = wave_lim[:, a_off + a_cnt : tail_end].detach().cpu().float().clone()
+                    if tail_end <= wave_lim.shape[-1]:
+                        self._prev_audio_tail = (
+                            wave_lim[0, :, a_off + a_cnt : tail_end].detach().cpu().float().clone()
+                        )
                     else:
                         self._prev_audio_tail = None
-                    pcm = self.audio_polish.process(pcm_lim, is_silent=is_silent)
+                    pcm = pcm_lim if self.bypass_audio_polish else self.audio_polish.process(pcm_lim, is_silent=is_silent)
                     # Feed video (pipe:0) and stereo f32le audio (pipe:audio_r) CONCURRENTLY!
                     # Sequential writes deadlock FFmpeg at >=768p because 1 RGB24 frame (~3.1MB)
                     # exceeds the 64KB OS pipe buffer while FFmpeg probes the audio pipe first.
@@ -459,9 +516,9 @@ class EgressManager:
                     at = threading.Thread(target=_write_audio_all, args=(self.audio_w, audio_bytes), daemon=True)
                     at.start()
                     try:
-                        n_f = len(rgb_u8)
+                        n_f = len(rgb_out)
                         for f0 in range(0, n_f, 4):
-                            self.proc.stdin.write(np.ascontiguousarray(rgb_u8[f0 : f0 + 4]).tobytes())
+                            self.proc.stdin.write(np.ascontiguousarray(rgb_out[f0 : f0 + 4]).tobytes())
                         self.proc.stdin.flush()
                     finally:
                         at.join(timeout=15.0)
@@ -486,6 +543,9 @@ class EgressManager:
         self._worker.join(timeout=15.0)
         with self._enc_lock:
             self._stop_encoder_proc()
+            if self.ofa_interp is not None:
+                self.ofa_interp.close()
+                self.ofa_interp = None
         with self._sinks_lock:
             sinks = list(self._sinks.values())
             self._sinks.clear()

@@ -158,6 +158,13 @@ build_h3_stage1() {
   run_bg "libh3_deflicker_cpu.so" \
     g++ -O3 -std=c++17 -march=native -fopenmp -shared -fPIC \
     "$K_CPU/h3_deflicker_cpu.cpp" -o "$BUILD_DIR/libh3_deflicker_cpu.so"
+
+  # 6. Zero-SM-Contention RTX 5090 Hardware OFA ASIC + OpenMP CPU 24->30fps Interpolator
+  CUDA_ROOT_DIR="$(cd "$(dirname "$NVCC_BIN")/.." && pwd)"
+  run_bg "libh3_ofa_interp.so" \
+    g++ -O3 -std=c++17 -march=native -ffast-math -fopenmp -shared -fPIC \
+    -I"$CUDA_ROOT_DIR/include" -I"$K_H3" "$K_H3/h3_ofa_interp.cpp" \
+    -lcuda -ldl -o "$BUILD_DIR/libh3_ofa_interp.so"
 }
 
 build_h3_stage2() {

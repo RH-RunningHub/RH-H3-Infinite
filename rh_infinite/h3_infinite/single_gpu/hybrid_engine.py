@@ -1057,9 +1057,10 @@ class SingleGPUQwenTextEncoder:
         prompt: str,
         *,
         ref_images: list[Image.Image | str | Path] | None = None,
+        ref_videos: list[tuple[np.ndarray, bool]] | None = None,
         has_audio_refs: int = 0,
     ) -> tuple[torch.Tensor, torch.Tensor, float]:
-        """Encode `(prompt, ref_images, has_audio_refs)` -> `(prompt_embeds [1, L, 5120] bf16 CPU, text_tags [L] int64 CPU, seconds)`."""
+        """Encode `(prompt, ref_images, ref_videos, has_audio_refs)` -> `(prompt_embeds [1, L, 5120] bf16 CPU, text_tags [L] int64 CPU, seconds)`."""
         t0 = time.perf_counter()
         self._ensure_meta()
         assert self._tok is not None and self._processor is not None and self._embed_cpu is not None and self._wmap is not None
@@ -1069,13 +1070,20 @@ class SingleGPUQwenTextEncoder:
         pil_imgs: list[Image.Image] = []
         for item in ref_images or []:
             if isinstance(item, Image.Image):
-                pil_imgs.append(item.convert("RGB"))
-                ref_key_parts.append(f"pil:{item.size}:{hash(item.tobytes()[:4096])}")
+                rgb_im = item.convert("RGB")
+                pil_imgs.append(rgb_im)
+                ref_key_parts.append(f"pil:{rgb_im.size}:{hash(rgb_im.tobytes()[:4096])}")
             else:
                 p = Path(item)
                 st = p.stat()
                 ref_key_parts.append(f"{p.resolve()}:{st.st_size}:{st.st_mtime_ns}")
                 pil_imgs.append(Image.open(p).convert("RGB"))
+        vid_items: list[tuple[np.ndarray, bool]] = []
+        for frames_arr, has_aud in ref_videos or []:
+            arr = np.asarray(frames_arr, dtype=np.uint8)
+            vid_items.append((arr, bool(has_aud)))
+            ref_key_parts.append(f"vid:{arr.shape}:{bool(has_aud)}:{hash(arr[0].tobytes()[:4096])}")
+
         ckey = json.dumps({"p": p_clean, "refs": ref_key_parts, "na": int(has_audio_refs)}, sort_keys=True)
         cached = self._cache.get(ckey)
         if cached is not None:
@@ -1083,7 +1091,7 @@ class SingleGPUQwenTextEncoder:
             return cached[0], cached[1], round(time.perf_counter() - t0, 4)
 
         mm_blocks: list[dict[str, Any]] = []
-        if not pil_imgs and int(has_audio_refs) <= 0:
+        if not pil_imgs and not vid_items and int(has_audio_refs) <= 0:
             ids = self._tok(p_clean, add_special_tokens=False)["input_ids"]
             if not ids:
                 ids = self._tok("A cinematic scene.", add_special_tokens=False)["input_ids"]
@@ -1091,6 +1099,10 @@ class SingleGPUQwenTextEncoder:
         else:
             enc_step = self._get_enc_step()
             norm_refs: list[Any] = [SimpleNamespace(kind="image", has_audio=False, image=im) for im in pil_imgs]
+            for frames_arr, has_aud in vid_items:
+                norm_refs.append(
+                    SimpleNamespace(kind="video", has_audio=bool(has_aud), frames=frames_arr, fps=24.0, audio=None)
+                )
             for _ in range(int(has_audio_refs)):
                 norm_refs.append(SimpleNamespace(kind="audio", has_audio=True, audio=None))
             vis_in, img_cnts, vid_cnts, vid_ts = enc_step._gather_vision_features(self._processor, norm_refs, 24.0)
